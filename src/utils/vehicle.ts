@@ -1,5 +1,18 @@
 import type { StaticNetwork, TripStop, Vehicle } from '../types/transit'
 
+export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
+
+export function interpolateVehicle(from: VehiclePosition, to: VehiclePosition, progress: number): VehiclePosition {
+  if (progress <= 0) return from
+  if (progress >= 1) return to
+  const delta = from.bearing !== undefined && to.bearing !== undefined ? ((to.bearing - from.bearing + 540) % 360) - 180 : undefined
+  return {
+    lat: from.lat + (to.lat - from.lat) * progress,
+    lng: from.lng + (to.lng - from.lng) * progress,
+    bearing: delta === undefined ? to.bearing : (from.bearing! + delta * progress + 360) % 360,
+  }
+}
+
 export function vehicleJourney(vehicle: Pick<Vehicle, 'tripId' | 'stopId' | 'stopSequence' | 'stopStatus'>,
   network?: Pick<StaticNetwork, 'tripsById' | 'tripStopsByTripId' | 'stopsById'>): { destination?: string; upcoming?: TripStop[] } {
   if (!vehicle.tripId || !network) return {}

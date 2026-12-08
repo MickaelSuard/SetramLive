@@ -3,13 +3,14 @@ import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
+import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
 import { vehicleGeometry, vehicleKind } from '../utils/vehicleModels'
 import { MapControls } from './MapControls'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
 import type { TransitMapProps } from './TransitMap'
-import { addVehiclePictograms, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
+import { addVehiclePictograms, VEHICLE_DIRECTIONS, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 const CENTER = coordinates(DEFAULT_CENTER)
@@ -39,6 +40,7 @@ export function VectorTransitMap(props: VectorProps) {
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
+  const animatedVehicles = useAnimatedVehicles(visibleVehicles)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(selectedVehicle)
@@ -80,7 +82,7 @@ export function VectorTransitMap(props: VectorProps) {
     const hit = (event: MapMouseEvent) => {
       if (!map.getLayer(STOP_LAYER)) return null
       const { x, y } = event.point
-      const features = map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers: [VEHICLE_PICTOGRAMS, VEHICLE_MODELS, 'setram-vehicle-labels', STOP_LAYER] })
+      const features = map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers: [VEHICLE_PICTOGRAMS, VEHICLE_DIRECTIONS, VEHICLE_MODELS, 'setram-vehicle-labels', STOP_LAYER] })
       return features.find(({ layer }) => layer.id !== STOP_LAYER) ?? features[0]
     }
     map.on('mousemove', (event) => { map.getCanvas().style.cursor = hit(event) ? 'pointer' : '' })
@@ -139,15 +141,16 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
-    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: visibleVehicles.map((vehicle) => point(vehicle, {
+    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(vehicle, {
       key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
-      kind: vehicleKind(vehicle), rotation: Number.isFinite(vehicle.bearing) ? vehicle.bearing! - 90 : -90,
+      hasHeading: vehicle.bearing !== undefined,
+      icon: `vehicle-${vehicleKind(vehicle)}${vehicle.bearing === undefined ? '-unknown' : ''}`, rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
     const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: mode === '3D'
-      ? visibleVehicles.flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId)) : [] }
+      ? animatedVehicles.flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId)) : [] }
     map.getSource<GeoJSONSource>(VEHICLE_MODELS)?.setData(models)
-  }, [ready, visibleVehicles, selectedVehicleId, mode])
+  }, [ready, animatedVehicles, selectedVehicleId, mode])
 
   useEffect(() => {
     const map = mapRef.current
@@ -167,6 +170,7 @@ export function VectorTransitMap(props: VectorProps) {
     if (mode === next || !ready || !map) return
     const spatial = next === '3D'
     if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', spatial ? 'visible' : 'none')
+    map.setLayoutProperty(VEHICLE_DIRECTIONS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_MODELS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayerZoomRange(VEHICLE_PICTOGRAMS, 0, spatial ? 14.5 : 24)
     if (spatial) {
@@ -209,8 +213,7 @@ export function VectorTransitMap(props: VectorProps) {
         onRecenter={() => {
           const map = mapRef.current
           if (!map) return
-          if (mode === '3D') map.easeTo({ center: CENTER, zoom: 15.55, pitch: 53, bearing: -18, duration: duration() })
-          else if (vehicles.length) fit(map, vehicles)
+          if (vehicles.length) fit(map, vehicles)
           else map.easeTo({ center: CENTER, zoom: HOME_ZOOM, duration: duration() })
         }} />
       <div className="map-key glass" aria-label="Légende des arrêts"><span><i />Bus</span><span><i />Tram</span><span><i />Mixte</span></div>
@@ -248,11 +251,17 @@ function addLayers(map: GLMap) {
       'fill-extrusion-opacity': 1,
   } })
   map.addLayer({ id: VEHICLE_PICTOGRAMS, type: 'symbol', source: VEHICLE_LAYER, layout: {
-    'icon-image': ['concat', 'vehicle-', ['get', 'kind']], 'icon-rotate': ['get', 'rotation'],
+    'icon-image': ['get', 'icon'], 'icon-rotate': ['get', 'rotation'],
     'icon-size': ['case', ['==', ['get', 'selected'], true], 1.12, 0.88],
     'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'viewport', 'icon-allow-overlap': true,
     'icon-ignore-placement': true, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 2, 1],
   } })
+  map.addLayer({ id: VEHICLE_DIRECTIONS, type: 'symbol', source: VEHICLE_LAYER, minzoom: 14.5, maxzoom: 17.4,
+    filter: ['==', ['get', 'hasHeading'], true], layout: {
+      visibility: 'none', 'icon-image': 'vehicle-direction', 'icon-rotate': ['get', 'rotation'],
+      'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'viewport', 'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+    } })
   map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, layout: {
     'text-field': ['get', 'route'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
     'text-offset': [0, 1.9], 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
@@ -276,11 +285,13 @@ function visibleStops(map: GLMap, network: StaticNetwork): Stop[] {
 function fit(map: GLMap, points: LatLng[]) {
   const bounds = new LngLatBounds()
   for (const point of points) bounds.extend(coordinates(point))
-  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: duration() })
+  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15, pitch: map.getPitch(), bearing: map.getBearing(), duration: duration() })
 }
 
 function focusOffset(map: GLMap): [number, number] {
   const { width, height } = map.getContainer().getBoundingClientRect()
+  const detail = map.getContainer().parentElement?.querySelector('.map-detail')?.getBoundingClientRect()
+  if (width <= 740 && detail) return [0, -Math.min(detail.height * 0.46, height * 0.23)]
   const fleet = map.getContainer().closest('.setram-app')?.querySelector('.setram-fleet')?.getBoundingClientRect()
   if (!fleet) return [0, 0]
   return fleet.width > width * 0.6 ? [0, -Math.min(fleet.height * 0.55, height * 0.2)] : [fleet.width * 0.48, -height * 0.04]

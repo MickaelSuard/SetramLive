@@ -6,6 +6,7 @@ import { MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
+import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
 import { StopInfoPanel } from './StopInfoPanel'
@@ -66,6 +67,7 @@ export function TransitMap({
 
     return [...vehicles, selectedVehicle]
   }, [selectedVehicle, vehicles])
+  const animatedVehicles = useAnimatedVehicles(displayedVehicles)
   const displayedShapes = useMemo(() => {
     if (!network || !showRoutes) {
       return []
@@ -158,7 +160,7 @@ export function TransitMap({
             />
           ) : null}
 
-          {displayedVehicles.map((vehicle) => (
+          {animatedVehicles.map((vehicle) => (
             <BusMarker
               key={vehicle.id}
               vehicle={vehicle}

@@ -1,7 +1,7 @@
 import type { Feature, Polygon } from 'geojson'
 import type { Vehicle } from '../types/transit'
 
-type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim'
+type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim' | 'direction'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
 const METRES_PER_DEGREE = 111_320
 // Schematic models are enlarged for legibility; their GPS centres are unchanged.
@@ -28,6 +28,10 @@ export function vehicleGeometry(vehicle: Vehicle, selected = false): Feature<Pol
     const w = width / 2
     const l = length / 2
     const ring = [[-w, -l + bevel], [-w + bevel, -l], [w - bevel, -l], [w, -l + bevel], [w, l - bevel], [w - bevel, l], [-w + bevel, l], [-w, l - bevel], [-w, -l + bevel]]
+    polygon(part, y, ring, base, top, paint, xOffset)
+  }
+
+  function polygon(part: ModelPart, y: number, ring: number[][], base: number, top: number, paint: string, xOffset = 0) {
     const coordinates = ring.map(([x, offset]) => {
       const along = y + offset
       return [lng + ((x + xOffset) * cos + along * sin) * longitudeScale, lat + (along * cos - (x + xOffset) * sin) * latitudeScale]
@@ -65,6 +69,12 @@ export function vehicleGeometry(vehicle: Vehicle, selected = false): Feature<Pol
   }
   for (const side of [-1, 1]) {
     box('headlights', tram ? 14.18 : 6, 0.24, 0.44, 1.18, 1.58, '#fff4bd', 0.06, side * 0.55)
+  }
+  if (Number.isFinite(vehicle.bearing)) {
+    const arrow = [[-.37, -2.35], [.37, -2.35], [.37, .1], [1.12, .1], [0, 2.55], [-1.12, .1], [-.37, .1], [-.37, -2.35]]
+    const y = tram ? 9.7 : 2.2
+    polygon('direction', y, arrow.map(([x, along]) => [x * 1.15, along * 1.08]), 3.35, 3.43, '#fffdf5')
+    polygon('direction', y, arrow, 3.43, 3.53, '#112922')
   }
   return features
 }

@@ -20,7 +20,7 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
       divIcon({
         className: 'setram-vehicle-icon',
         html: `<span class="setram-vehicle-marker ${selected ? 'setram-vehicle-marker--selected' : ''}">
-          <span style="display:grid;transform:rotate(${Number.isFinite(vehicle.bearing) ? vehicle.bearing! - 90 : 0}deg)">${vehiclePictogramSvg(vehicleKind(vehicle))}</span>
+          <span style="display:grid;transform:rotate(${Number.isFinite(vehicle.bearing) ? vehicle.bearing! - 90 : 0}deg)">${vehiclePictogramSvg(vehicleKind(vehicle), Number.isFinite(vehicle.bearing))}</span>
           <span class="setram-vehicle-route" style="background:${escapeHtml(
             vehicle.route?.color ?? '#dc2626',
           )};color:${escapeHtml(vehicle.route?.textColor ?? '#ffffff')}">${escapeHtml(routeLabel)}</span>

@@ -41,13 +41,12 @@ button:disabled { cursor: wait; }
 .transit-canvas { background: #e4ece4; }
 .setram-fleet { position: absolute; z-index: 15; top: var(--header-height); bottom: 0; left: 0; width: var(--fleet-width); display: flex; flex-direction: column; min-height: 0; overflow: hidden; border-width: 0 1px 0 0; background: var(--paper); }
 .setram-fleet[data-collapsed="true"] { top: auto; bottom: var(--lower-clearance); left: var(--gutter); width: min(var(--fleet-width), 185px); border: 1px solid var(--edge); border-radius: 12px; background: var(--glass); }
-.fleet-heading { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; padding: 11px 15px 3px; }
-.setram-fleet[data-collapsed="true"] .fleet-heading { padding-block: 4px; }
-.fleet-heading h2 { display: flex; align-items: baseline; gap: 8px; font-size: 21px; font-weight: 760; letter-spacing: -.035em; }
-.fleet-heading h2 small { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.glass-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: var(--muted); }
-.glass-icon:hover { background: var(--tint); }
-.fleet-collapse { flex: 0 0 auto; margin-inline-start: auto; }
+.fleet-heading { display: flex; width: 100%; min-height: 48px; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 15px; font-size: 21px; font-weight: 760; letter-spacing: -.035em; text-align: left; }
+.fleet-heading small { margin-inline-start: 4px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fleet-heading svg { color: var(--muted); }
+.fleet-heading:hover { background: var(--tint); }
+.fleet-options-toggle { display: none; }
+.fleet-options { display: grid; gap: 5px; }
 .fleet-body:not([hidden]) { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .fleet-filters { display: grid; flex: 0 0 auto; padding: 0 15px 7px; gap: 6px; }
 .fleet-tabs { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3px; border-bottom: 1px solid var(--edge); }
@@ -104,19 +103,23 @@ button:disabled { cursor: wait; }
 .setram-app .maplibregl-ctrl-attrib, .setram-app .maplibregl-ctrl-attrib a { color: #2d463b; }
 
 @media (max-width: 740px) {
-  .setram-app { --map-start: 0px; --header-height: 56px; --gutter: 9px; --dock-top: 9px; --content-left: 9px; --sheet: min(35dvh, 302px); --lower-clearance: calc(var(--sheet) + 22px); }
-  .setram-app:has(.setram-fleet[data-collapsed="true"]) { --sheet: 54px; }
-  .setram-header { padding-inline: 10px; }
+  .setram-app { --map-start: 0px; --header-height: 0px; --gutter: 9px; --dock-top: 9px; --content-left: 9px; --sheet: min(39dvh, 320px); --lower-clearance: calc(var(--sheet) + 22px); }
+  .setram-app:has(.setram-fleet[data-collapsed="true"]) { --sheet: 50px; }
+  .setram-app:has(.map-detail) { --lower-clearance: 16px; }
+  .setram-app:has(.map-detail) .setram-fleet { display: none; }
+  .setram-app .map-detail { max-height: 45dvh; }
+  .setram-header { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; border: 0; white-space: nowrap; }
   .setram-fleet, .setram-fleet[data-collapsed="true"] { top: auto; bottom: 16px; width: auto; inset-inline: var(--gutter); height: var(--sheet); border: 1px solid var(--edge); border-radius: 13px; background: var(--glass); }
-  .fleet-heading, .setram-fleet[data-collapsed="true"] .fleet-heading { padding: 4px 10px; }
-  .fleet-heading h2 { font-size: 17px; }
+  .fleet-heading { padding-inline: 14px; font-size: 17px; }
+  .fleet-options-toggle { display: flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 6px; color: var(--accent); font-size: 13px; font-weight: 650; }
+  .fleet-options[data-expanded="false"] { display: none; }
   .fleet-filters { padding-inline: 10px; gap: 2px; }
   .fleet-inputs { grid-template-columns: 1fr 1fr; gap: 8px; }
   .fleet-layers { border-bottom: 1px solid var(--edge); }
   .fleet-list { padding-inline: 10px; }
-  .setram-footer { display: none; }
+  .setram-footer, .map-key { display: none; }
 }
-@media (max-height: 480px) {
+@media (max-height: 480px) and (min-width: 741px) {
   .setram-app { --header-height: 49px; }
   .fleet-body { overflow: auto; }
   .fleet-list { flex: 0 0 auto; overflow: visible; }
