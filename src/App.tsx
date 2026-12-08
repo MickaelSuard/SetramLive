@@ -34,7 +34,7 @@ function App() {
 
   return (
     <div className="setram-app">
-      <Header vehicleCount={realtimeState.vehicles.length} feedTimestamp={realtimeState.feedTimestamp}
+      <Header feedTimestamp={realtimeState.feedTimestamp}
         isRefreshing={realtimeState.isRefreshing} hasError={Boolean(realtimeState.error)} />
       <main className="setram-workspace">
         <section className="setram-map-pane" aria-label="Carte du réseau">
@@ -50,7 +50,7 @@ function App() {
         <FleetPanel network={networkState.data} networkStatus={networkState.status} networkError={networkState.error}
           vehicles={vehicles} allVehicles={realtimeState.vehicles} selectedRouteId={selectedRouteId}
           selectedVehicleId={selectedVehicleId} showStops={showStops} showRoutes={showRoutes}
-          feedTimestamp={realtimeState.feedTimestamp} realtimeError={realtimeState.error}
+          realtimeError={realtimeState.error}
           filter={fleetFilter} onFilter={(filter) => { setFleetFilter(filter); clearVehicle() }}
           onSelectRoute={(routeId) => { setSelectedRouteId(routeId); clearVehicle() }}
           onSelectVehicle={setSelectedVehicleId} onToggleStops={() => setShowStops((current) => !current)}

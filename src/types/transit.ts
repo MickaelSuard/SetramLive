@@ -67,6 +67,8 @@ export type StopDeparture = {
   directionId?: number
 }
 
+export type TripStop = { stopId: string; stationId: string; sequence: number; name: string; headsign?: string }
+
 export type StaticNetwork = {
   stops: Stop[]
   stationStops: Stop[]
@@ -78,7 +80,7 @@ export type StaticNetwork = {
   tripRouteIds: Record<string, string>
   tripShapeIds: Record<string, string>
   tripsById: Record<string, TripInfo>
-  tripStopIdsByTripId: Record<string, string[]>
+  tripStopsByTripId: Record<string, TripStop[]>
   servicesById: Record<string, ServiceCalendar>
   stopDeparturesByStopId: Record<string, StopDeparture[]>
   loadedAt: number
@@ -93,6 +95,10 @@ export type Vehicle = LatLng & {
   stopId?: string
   stopName?: string
   bearing?: number
+  stopSequence?: number
+  stopStatus?: 'stopped' | 'transit'
+  destination?: string
+  upcomingStops?: TripStop[]
   speed?: number
   timestamp?: number
   status?: string

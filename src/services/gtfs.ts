@@ -11,16 +11,12 @@ import type {
   Stop,
   StopDeparture,
   TripInfo,
+  TripStop,
 } from '../types/transit'
 
 type CsvRow = Record<string, string | undefined>
 
 type ShapePoint = LatLng & {
-  sequence: number
-}
-
-type TripStopPoint = {
-  stationId: string
   sequence: number
 }
 
@@ -72,7 +68,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
     }
   }
 
-  const { stopDeparturesByStopId, tripStopIdsByTripId } = parseStopTimes(
+  const { stopDeparturesByStopId, tripStopsByTripId } = parseStopTimes(
     strFromU8(files['stop_times.txt']),
     tripsById,
     stopsById,
@@ -90,7 +86,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
     tripRouteIds,
     tripShapeIds,
     tripsById,
-    tripStopIdsByTripId,
+    tripStopsByTripId,
     servicesById,
     stopDeparturesByStopId,
     loadedAt: Date.now(),
@@ -240,10 +236,10 @@ function parseStopTimes(
   stopsById: Record<string, Stop>,
 ): {
   stopDeparturesByStopId: Record<string, StopDeparture[]>
-  tripStopIdsByTripId: Record<string, string[]>
+  tripStopsByTripId: Record<string, TripStop[]>
 } {
   const departuresByStopId: Record<string, StopDeparture[]> = {}
-  const tripStops = new Map<string, TripStopPoint[]>()
+  const tripStops = new Map<string, TripStop[]>()
 
   for (const row of parseCsv(csv)) {
     const tripId = row.trip_id?.trim()
@@ -255,19 +251,25 @@ function parseStopTimes(
     const arrivalSeconds = parseGtfsTime(row.arrival_time ?? row.departure_time)
     const sequence = Number(row.stop_sequence)
 
-    if (!tripId || !stopId || !stop || !routeId || departureSeconds === undefined || arrivalSeconds === undefined) {
-      continue
+    if (!tripId || !stopId || !stop || !routeId) continue
+    const name = stop.parentStationName ?? stop.name
+    const headsign = row.stop_headsign?.trim() || trip.headsign
+    if (row.stop_sequence?.trim() && Number.isInteger(sequence) && sequence >= 0) {
+      const points = tripStops.get(tripId) ?? []
+      points.push({ stopId, stationId: stop.parentStation ?? stop.id, sequence, name, headsign })
+      tripStops.set(tripId, points)
     }
+    if (departureSeconds === undefined || arrivalSeconds === undefined) continue
 
     const departure: StopDeparture = {
       tripId,
       routeId,
       serviceId: trip.serviceId,
       stopId,
-      stopName: stop.parentStationName ?? stop.name,
+      stopName: name,
       arrivalSeconds,
       departureSeconds,
-      headsign: row.stop_headsign?.trim() || trip.headsign,
+      headsign,
       directionId: trip.directionId,
     }
 
@@ -276,35 +278,19 @@ function parseStopTimes(
     if (stop.parentStation && stop.parentStation !== stopId) {
       addStopDeparture(departuresByStopId, stop.parentStation, departure)
     }
-
-    if (Number.isFinite(sequence)) {
-      const points = tripStops.get(tripId) ?? []
-      points.push({
-        stationId: stop.parentStation ?? stop.id,
-        sequence,
-      })
-      tripStops.set(tripId, points)
-    }
   }
 
   for (const departures of Object.values(departuresByStopId)) {
     departures.sort((a, b) => a.departureSeconds - b.departureSeconds || a.routeId.localeCompare(b.routeId, 'fr'))
   }
 
-  const tripStopIdsByTripId = Object.fromEntries(
-    Array.from(tripStops, ([tripId, points]) => {
-      const stationIds = points
-        .sort((a, b) => a.sequence - b.sequence)
-        .map((point) => point.stationId)
-        .filter((stationId, index, values) => stationId !== values[index - 1])
-
-      return [tripId, stationIds]
-    }),
+  const tripStopsByTripId = Object.fromEntries(
+    Array.from(tripStops, ([tripId, points]) => [tripId, points.sort((a, b) => a.sequence - b.sequence)]),
   )
 
   return {
     stopDeparturesByStopId: departuresByStopId,
-    tripStopIdsByTripId,
+    tripStopsByTripId,
   }
 }
 

@@ -1,6 +1,7 @@
 import * as GtfsRealtimeBindings from 'gtfs-realtime-bindings'
 import { VEHICLE_POSITIONS_URL } from '../constants/endpoints'
 import type { RealtimeSnapshot, StaticNetwork, Vehicle } from '../types/transit'
+import { vehicleJourney } from '../utils/vehicle'
 
 type MaybeLong = number | string | { toString(): string } | null | undefined
 
@@ -29,6 +30,7 @@ type FeedMessageLike = {
       } | null
       timestamp?: MaybeLong
       stopId?: string
+      currentStopSequence?: number
       currentStatus?: number | string
     } | null
   }>
@@ -97,18 +99,23 @@ function mapVehicle(entity: FeedMessageLike['entity'][number], network?: StaticN
   const stopId = vehicle.stopId
   const stop = stopId ? network?.stopsById[stopId] : undefined
   const route = routeId ? network?.routesById[routeId] : undefined
+  const stopSequence = Object.hasOwn(vehicle, 'currentStopSequence') ? normalizeNumber(vehicle.currentStopSequence) : undefined
+  const stopStatus = vehicle.currentStatus === 1 || vehicle.currentStatus === 'STOPPED_AT' ? 'stopped' : 'transit'
+  const journey = vehicleJourney({ tripId, stopId, stopSequence, stopStatus }, network)
 
   return {
     id: vehicle.vehicle?.id ?? entity.id ?? `${lat}-${lng}`,
     label: vehicle.vehicle?.label ?? vehicle.vehicle?.id ?? entity.id ?? 'Véhicule',
     routeId,
     tripId,
-    directionId: vehicle.trip?.directionId,
+    directionId: vehicle.trip && Object.hasOwn(vehicle.trip, 'directionId') ? vehicle.trip.directionId : tripId ? network?.tripsById[tripId]?.directionId : undefined,
     stopId,
+    destination: journey.destination,
+    upcomingStops: journey.upcoming,
     stopName: stop?.parentStationName ?? stop?.name,
     lat,
     lng,
-    bearing: normalizeNumber(position.bearing),
+    bearing: Object.hasOwn(position, 'bearing') ? normalizeNumber(position.bearing) : undefined,
     speed: normalizeNumber(position.speed),
     timestamp: toNumber(vehicle.timestamp),
     status: getStatusLabel(vehicle.currentStatus),

@@ -115,7 +115,7 @@ export function VectorTransitMap(props: VectorProps) {
         geometry: { type: 'LineString', coordinates: points.map(coordinates) },
       })) : [] }
     map.getSource<GeoJSONSource>(ROUTE_LAYER)?.setData(data)
-    map.setPaintProperty(ROUTE_LAYER, 'line-opacity', selectedRouteId ? 0.94 : 0.44)
+    map.setPaintProperty(ROUTE_LAYER, 'line-opacity', selectedRouteId ? 0.94 : 0.34)
   }, [ready, network, routeShapes, selectedRouteId, showRoutes])
 
   useEffect(() => {
@@ -234,7 +234,7 @@ function addLayers(map: GLMap) {
   const firstLabel = map.getStyle().layers.find(({ type }) => type === 'symbol')?.id
   map.addLayer({ id: ROUTE_LAYER, type: 'line', source: ROUTE_LAYER,
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-color': ['get', 'color'], 'line-opacity': 0.44,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-color': ['get', 'color'], 'line-opacity': 0.34,
     } }, firstLabel)
   map.addLayer({ id: STOP_LAYER, type: 'circle', source: STOP_LAYER, paint: {
     'circle-radius': ['case', ['==', ['get', 'selected'], true], 8, 4],

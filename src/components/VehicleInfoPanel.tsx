@@ -25,7 +25,7 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold sm:text-base">Véhicule {vehicle.label}</h2>
               <p className="mt-0.5 line-clamp-1 text-xs leading-snug text-zinc-400 sm:line-clamp-2 sm:text-sm">
-                {vehicle.route?.longName ?? 'Ligne non renseignée'}
+                {vehicle.destination ? `Direction ${vehicle.destination}` : (vehicle.route?.longName ?? 'Ligne non renseignée')}
               </p>
             </div>
             <button
@@ -41,16 +41,26 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
         </div>
       </div>
 
-      <div className="mt-2 grid grid-cols-2 gap-2 text-xs sm:mt-3 sm:text-sm">
+      <div className="mt-2 grid grid-cols-2 gap-x-4 text-xs sm:mt-3 sm:text-sm">
         <InfoItem icon={Compass} label="Sens" value={formatDirection(vehicle)} />
         <InfoItem icon={Gauge} label="Vitesse" value={formatSpeed(vehicle.speed)} />
         <InfoItem icon={Signal} label="Signal" value={`${formatClock(vehicle.timestamp)} · ${formatAge(vehicle.timestamp)}`} />
         <InfoItem icon={MapPin} label="Arrêt proche" value={vehicle.stopName ?? 'Arrêt inconnu'} />
       </div>
 
-      <div className="mt-2 hidden rounded-md bg-zinc-900 px-2 py-1.5 text-xs text-zinc-400 sm:block">
-        {vehicle.lat.toFixed(5)}, {vehicle.lng.toFixed(5)}
-      </div>
+      <section className="mt-1 border-t border-zinc-800 px-1 pt-2" aria-label="Prochains arrêts">
+        <h3 className="text-sm font-semibold">Prochains arrêts</h3>
+        {vehicle.upcomingStops?.length ? (
+          <ol className="mt-1 divide-y divide-zinc-800 text-sm">
+            {vehicle.upcomingStops.map((stop, index) => (
+              <li key={`${stop.sequence}:${stop.stopId}`} className="flex items-baseline gap-2 py-1.5">
+                <span aria-hidden="true" className="w-4 shrink-0 text-xs tabular-nums text-zinc-500">{index + 1}</span>
+                <span className={index === 0 ? 'font-semibold' : undefined}>{stop.name}</span>
+              </li>
+            ))}
+          </ol>
+        ) : <p className="mt-1 text-xs text-zinc-500">{vehicle.upcomingStops ? 'Fin de parcours.' : 'Prochains arrêts non disponibles pour ce véhicule.'}</p>}
+      </section>
     </div>
   )
 }
@@ -65,7 +75,7 @@ function InfoItem({
   value: string
 }) {
   return (
-    <div className="min-w-0 rounded-md bg-zinc-900 p-2">
+    <div className="min-w-0 border-t border-zinc-800 px-1 py-2">
       <div className="mb-1 flex items-center gap-1.5 text-xs text-zinc-500">
         <Icon className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{label}</span>

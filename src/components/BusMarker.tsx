@@ -3,6 +3,8 @@ import { memo, useMemo } from 'react'
 import { Marker } from 'react-leaflet'
 import type { Vehicle } from '../types/transit'
 import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
+import { vehicleKind } from '../utils/vehicleModels'
+import { vehiclePictogramSvg } from './vehiclePictograms'
 
 type BusMarkerProps = {
   vehicle: Vehicle
@@ -18,7 +20,7 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
       divIcon({
         className: 'setram-vehicle-icon',
         html: `<span class="setram-vehicle-marker ${selected ? 'setram-vehicle-marker--selected' : ''}">
-          <span class="setram-vehicle-emoji">${getVehicleEmoji(vehicle)}</span>
+          <span style="display:grid;transform:rotate(${Number.isFinite(vehicle.bearing) ? vehicle.bearing! - 90 : 0}deg)">${vehiclePictogramSvg(vehicleKind(vehicle))}</span>
           <span class="setram-vehicle-route" style="background:${escapeHtml(
             vehicle.route?.color ?? '#dc2626',
           )};color:${escapeHtml(vehicle.route?.textColor ?? '#ffffff')}">${escapeHtml(routeLabel)}</span>
