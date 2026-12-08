@@ -35,7 +35,7 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
     <div
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
-      className="absolute bottom-2 left-2 right-2 z-[1100] flex max-h-[min(calc(100%-1rem),31rem)] flex-col overflow-hidden rounded-md border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl sm:bottom-4 sm:left-4 sm:right-auto sm:max-h-[min(calc(100%-2rem),31rem)] sm:w-[26rem]"
+      className="map-detail flex flex-col overflow-hidden"
     >
       <div className="flex shrink-0 items-start gap-3 border-b border-zinc-800 p-3">
         <span

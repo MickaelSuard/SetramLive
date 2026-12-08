@@ -170,7 +170,7 @@ export function TransitMap({
           <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} />
         </MapContainer>
 
-        <div className="pointer-events-none absolute left-2 top-2 z-[1000] flex w-max max-w-[calc(100%-4rem)] items-center gap-2 rounded-md border border-white/70 bg-white/95 px-2 py-1.5 text-[10px] text-zinc-700 shadow-lg sm:left-4 sm:top-4 sm:px-3 sm:text-xs">
+        <div className="map-key glass" aria-label="Légende des arrêts">
           <LegendMarker variant="bus" label="Bus" />
           <LegendMarker variant="tram" label="Tram" />
           <LegendMarker variant="mixed" label="Mixte" />
