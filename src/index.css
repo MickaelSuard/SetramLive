@@ -1,6 +1,90 @@
 @import "leaflet/dist/leaflet.css";
 @import "tailwindcss";
 
+:root {
+  --paper: #f5f2ea;
+  --ink: #1d2927;
+  --accent: #c54933;
+  --line: #ded8cb;
+  --map-control-bg: #fffdf7;
+}
+
+body { margin: 0; background: var(--paper); color: var(--ink); font-family: "Avenir Next", Avenir, "Segoe UI", sans-serif; }
+button { cursor: pointer; }
+button:disabled { cursor: wait; }
+:is(button, input, select, a):focus-visible { outline: 2px solid #347a80; outline-offset: 3px; }
+
+.setram-app { display: flex; flex-direction: column; height: 100dvh; min-height: 0; max-width: 1920px; margin-inline: auto; }
+.setram-header { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px clamp(12px, 2.4vw, 36px); border-bottom: 1px solid var(--line); }
+.setram-brand { display: flex; gap: 12px; align-items: center; min-width: 0; }
+.setram-brand-sign { display: grid; width: 43px; height: 43px; place-items: center; flex: 0 0 auto; background: var(--accent); color: white; border-radius: 12px 12px 12px 3px; }
+.setram-brand p, .fleet-heading span { font-size: 9px; font-weight: 750; letter-spacing: .16em; }
+.setram-brand p { color: #5a6460; white-space: nowrap; }
+.setram-brand h1 { font-size: clamp(20px, 3vw, 31px); line-height: 1; letter-spacing: -.045em; font-weight: 750; white-space: nowrap; }
+.setram-brand em { color: #a63c2b; font-family: Georgia, serif; font-weight: 400; }
+.setram-live { display: flex; align-items: center; gap: 8px; padding: 5px 11px; border: 1px solid var(--line); border-radius: 8px; flex: 0 0 auto; }
+.setram-live :is(strong, small) { display: block; white-space: nowrap; }
+.setram-live strong { font-size: 12px; }
+.setram-live small { font-size: 10px; color: #53625a; }
+.setram-live-dot { width: 8px; height: 8px; background: #36825d; border-radius: 50%; }
+.setram-live[data-offline="true"] .setram-live-dot { background: #a63c2b; }
+.setram-live-dot[data-refreshing="true"] { outline: 2px solid #85a992; outline-offset: 2px; }
+
+.setram-workspace { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(304px, 25vw, 370px); gap: 14px; padding: 14px clamp(12px, 2.4vw, 36px) 0; }
+.setram-map-pane, .setram-fleet { min-width: 0; min-height: 0; border: 1px solid var(--line); border-radius: 15px; overflow: hidden; }
+.setram-map-pane { position: relative; display: flex; background: #e8e4d8; }
+.setram-map-pane > section { width: 100%; }
+.setram-fleet { background: #202b2a; color: #f4f3e9; --color-zinc-950: #202b2a; --color-zinc-900: #2a3735; --color-zinc-800: #46534e; --color-zinc-600: #9aa8a0; --color-zinc-500: #b6c0b7; --color-zinc-400: #c5cec4; --color-sky-300: #b8d5ca; --color-sky-400: #90bdb3; }
+.fleet-heading { flex: 0 0 auto; border-bottom: 1px solid #46534e; padding: 15px 16px 13px; }
+.fleet-heading span { color: #b5c3b9; }
+.fleet-heading h2 { font-family: Georgia, serif; font-size: 24px; line-height: 1.1; color: #fffdf5; }
+.setram-footer { display: flex; align-items: center; justify-content: space-between; padding: 7px clamp(12px, 2.4vw, 36px); color: #54635a; font-size: 11px; }
+.setram-footer a:hover { text-decoration: underline; }
+
+.transit-map, .transit-map > .transit-canvas { position: absolute; inset: 0; }
+.transit-map > .transit-canvas { background: #e8e4d8; }
+.map-modes, .map-controls, .map-view-label, .map-key, .map-status { border: 1px solid #d6d1c6; background: var(--map-control-bg); color: var(--ink); box-shadow: 0 2px 6px #30322a1c; }
+.map-modes { position: absolute; z-index: 3; top: 14px; right: 14px; display: flex; padding: 3px; gap: 2px; border-radius: 10px; }
+.map-modes button { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 7px; color: var(--ink); font-size: 13px; font-weight: 750; }
+.map-modes button[aria-pressed="false"]:hover:not(:disabled) { background: #ede9de; }
+.map-modes button[aria-pressed="true"] { background: var(--ink); color: #fffdf7; }
+.map-modes button:disabled { opacity: .6; }
+.transit-map .map-controls { z-index: 2; top: 76px; right: 14px; border-radius: 10px; }
+.transit-map .map-controls button { width: 44px; height: 44px; }
+.map-view-label, .map-key { position: absolute; pointer-events: none; display: flex; align-items: center; gap: 7px; border-radius: 8px; font-size: 11px; }
+.map-view-label { top: 14px; left: 14px; padding: 8px 10px; font-weight: 740; letter-spacing: .065em; }
+.map-view-label i { width: 7px; height: 7px; border-radius: 100%; background: var(--accent); }
+.map-stop-picker { position: absolute; z-index: 3; top: 50px; left: 14px; max-width: min(220px, calc(100% - 122px)); height: 44px; padding: 0 7px; border: 1px solid #d6d1c6; border-radius: 8px; background: var(--map-control-bg); color: var(--ink); font-size: 12px; }
+.map-key { bottom: 24px; left: 14px; padding: 5px 8px; gap: 10px; }
+.map-key span { display: inline-flex; align-items: center; gap: 4px; }
+.map-key i { width: 7px; height: 7px; border-radius: 50%; background: #bb4c34; }
+.map-key span:nth-child(2) i { background: #315f91; }
+.map-key span:nth-child(3) i { background: #684781; }
+.map-status { position: absolute; z-index: 1050; bottom: 25px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); pointer-events: none; text-align: center; border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+.transit-map:has(.map-status) .map-key { bottom: 60px; }
+
+@media (max-width: 1023px) {
+  .setram-workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) clamp(160px, 30dvh, 235px); gap: 8px; padding-top: 8px; }
+  .setram-header { padding-block: 9px; }
+  .fleet-heading { display: none; }
+  .setram-footer { font-size: 10px; }
+}
+@media (max-width: 480px) {
+  .setram-brand-sign { width: 35px; height: 35px; }
+  .setram-brand-sign svg { width: 19px; }
+  .setram-brand { gap: 7px; }
+  .setram-footer > span { display: none; }
+  .setram-footer { justify-content: end; padding-block: 4px; }
+  .map-view-label { left: 8px; top: 8px; padding: 6px; font-size: 9px; }
+  .map-modes { top: 8px; right: 8px; }
+  .transit-map .map-controls { top: 64px; right: 8px; }
+  .map-stop-picker { top: 36px; left: 8px; }
+  .transit-map .map-key { top: 86px; bottom: auto; left: 8px; }
+}
+@media (min-width: 620px) and (max-width: 1023px) and (max-height: 500px) {
+  .setram-workspace { grid-template-columns: minmax(0, 1fr) minmax(220px, 30vw); grid-template-rows: minmax(0, 1fr); }
+}
+
 .leaflet-container {
   background: #e0f2fe;
   font-family: inherit;

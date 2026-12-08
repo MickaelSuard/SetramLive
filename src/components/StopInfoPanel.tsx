@@ -35,9 +35,9 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
     <div
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
-      className="absolute bottom-2 left-2 right-2 z-[1100] max-h-[min(72dvh,31rem)] overflow-hidden rounded-md border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl sm:bottom-4 sm:left-4 sm:right-auto sm:w-[26rem]"
+      className="absolute bottom-2 left-2 right-2 z-[1100] flex max-h-[min(calc(100%-1rem),31rem)] flex-col overflow-hidden rounded-md border border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl sm:bottom-4 sm:left-4 sm:right-auto sm:max-h-[min(calc(100%-2rem),31rem)] sm:w-[26rem]"
     >
-      <div className="flex items-start gap-3 border-b border-zinc-800 p-3">
+      <div className="flex shrink-0 items-start gap-3 border-b border-zinc-800 p-3">
         <span
           className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md border ${getStopKindClassName(
             transportKind,
@@ -76,7 +76,7 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
         </div>
       </div>
 
-      <div className="max-h-[calc(min(72dvh,31rem)-6rem)] overflow-y-auto overscroll-contain p-3">
+      <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
         <div className="mb-2 flex items-center justify-between gap-3">
           <h3 className="text-xs font-semibold uppercase text-zinc-500">Prochains passages</h3>
           <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-xs text-zinc-400">

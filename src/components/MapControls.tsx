@@ -8,7 +8,7 @@ type MapControlsProps = {
 
 export function MapControls({ onZoomIn, onZoomOut, onRecenter }: MapControlsProps) {
   return (
-    <div className="absolute right-2 top-2 z-[1000] flex flex-col overflow-hidden rounded-md border border-zinc-300 bg-white shadow-xl sm:right-4 sm:top-4">
+    <div className="map-controls absolute right-2 top-2 z-[1000] flex flex-col overflow-hidden rounded-md border border-zinc-300 bg-white shadow-xl sm:right-4 sm:top-4">
       <button
         type="button"
         title="Zoomer"
@@ -30,7 +30,7 @@ export function MapControls({ onZoomIn, onZoomOut, onRecenter }: MapControlsProp
       <button
         type="button"
         title="Recentrer"
-        aria-label="Recentrer sur les véhicules"
+        aria-label="Recentrer la carte sur le réseau"
         onClick={onRecenter}
         className="flex h-9 w-9 items-center justify-center border-t border-zinc-200 text-zinc-800 transition hover:bg-zinc-100 sm:h-10 sm:w-10"
       >

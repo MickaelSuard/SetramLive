@@ -1,7 +1,7 @@
-import { Compass, Gauge, MapPin, Signal, X } from 'lucide-react'
+import { BusFront, Compass, Gauge, MapPin, Signal, TramFront, X } from 'lucide-react'
 import type { Vehicle } from '../types/transit'
 import { formatAge, formatClock, formatSpeed } from '../utils/time'
-import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
+import { formatDirection } from '../utils/vehicle'
 import { RouteBadge } from './RouteBadge'
 
 type VehicleInfoPanelProps = {
@@ -10,6 +10,7 @@ type VehicleInfoPanelProps = {
 }
 
 export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
+  const VehicleIcon = vehicle.route?.type === 'Tram' ? TramFront : BusFront
   return (
     <div
       onPointerDown={(event) => event.stopPropagation()}
@@ -17,9 +18,7 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
       className="absolute bottom-2 left-2 right-2 z-[1100] rounded-md border border-zinc-800 bg-zinc-950 p-2.5 text-zinc-100 shadow-2xl sm:bottom-4 sm:left-4 sm:right-auto sm:w-80 sm:p-3"
     >
       <div className="flex items-start gap-3">
-        <span className="text-xl leading-none sm:text-2xl" aria-hidden="true">
-          {getVehicleEmoji(vehicle)}
-        </span>
+        <VehicleIcon className="h-5 w-5 shrink-0 text-zinc-400" aria-hidden="true" />
         <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? 'Bus'} />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">

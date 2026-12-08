@@ -1,8 +1,8 @@
-import { Compass, Gauge, MapPin, Navigation } from 'lucide-react'
+import { BusFront, Compass, Gauge, MapPin, Navigation, TramFront } from 'lucide-react'
 import { memo } from 'react'
 import type { Vehicle } from '../types/transit'
 import { formatAge, formatSpeed } from '../utils/time'
-import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
+import { formatDirection } from '../utils/vehicle'
 import { RouteBadge } from './RouteBadge'
 
 type VehicleCardProps = {
@@ -12,9 +12,11 @@ type VehicleCardProps = {
 }
 
 export const VehicleCard = memo(function VehicleCard({ vehicle, selected, onSelect }: VehicleCardProps) {
+  const VehicleIcon = vehicle.route?.type === 'Tram' ? TramFront : BusFront
   return (
     <button
       type="button"
+      aria-pressed={selected}
       onClick={() => onSelect(vehicle.id)}
       className={`w-full rounded-md border p-2.5 text-left transition sm:p-3 ${
         selected
@@ -24,9 +26,7 @@ export const VehicleCard = memo(function VehicleCard({ vehicle, selected, onSele
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="text-lg leading-none sm:text-xl" aria-hidden="true">
-            {getVehicleEmoji(vehicle)}
-          </span>
+          <VehicleIcon className="h-4 w-4 shrink-0 text-zinc-400" aria-hidden="true" />
           <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? 'Bus'} />
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-zinc-100 sm:text-base">Véhicule {vehicle.label}</div>

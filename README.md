@@ -4,7 +4,7 @@ Application React + TypeScript + Tailwind CSS pour visualiser les véhicules SET
 
 ## Fonctionnalités
 
-- Carte interactive sur tuiles OpenStreetMap.
+- Carte vectorielle 2D et 3D avec MapLibre et OpenFreeMap. La 3D incline la carte et affiche les bâtiments en volume lorsqu’ils sont disponibles ; une carte raster 2D prend le relais si WebGL ou le fond vectoriel ne démarre pas.
 - Positions GTFS-RT VehiclePosition rafraîchies toutes les 10 secondes.
 - Arrêts, lignes, couleurs et tracés chargés depuis le GTFS statique SETRAM.
 - Filtre par ligne, recherche véhicule/arrêt/ligne, sélection d'un véhicule.

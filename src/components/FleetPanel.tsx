@@ -1,9 +1,9 @@
-import { Layers, MapPinned, RefreshCw, RouteIcon, Search } from 'lucide-react'
+import { BusFront, Layers, MapPinned, RefreshCw, RouteIcon, Search, TramFront } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { LoadStatus, Route, StaticNetwork, Vehicle } from '../types/transit'
 import { formatAge, formatClock } from '../utils/time'
-import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
+import { formatDirection } from '../utils/vehicle'
 import { LayerToggle } from './LayerToggle'
 import { Metric } from './Metric'
 import { RouteBadge } from './RouteBadge'
@@ -49,6 +49,7 @@ export function FleetPanel({
   onToggleRoutes,
 }: FleetPanelProps) {
   const [query, setQuery] = useState('')
+  const SelectedIcon = selectedVehicle?.route?.type === 'Tram' ? TramFront : BusFront
   const routeCounts = useMemo(() => getRouteCounts(allVehicles), [allVehicles])
   const routes = useMemo(() => getRoutes(network, allVehicles), [network, allVehicles])
   const filteredVehicles = useMemo(() => {
@@ -72,7 +73,8 @@ export function FleetPanel({
   }, [query, vehicles])
 
   return (
-    <aside className="order-2 flex h-[28dvh] min-h-[11rem] max-h-[15rem] shrink-0 flex-col overflow-hidden border-t border-zinc-800 bg-zinc-950 text-zinc-100 shadow-2xl sm:h-[32dvh] sm:max-h-[18rem] lg:order-1 lg:h-auto lg:min-h-0 lg:max-h-none lg:border-r lg:border-t-0 lg:shadow-none">
+    <aside className="setram-fleet flex min-h-0 flex-col overflow-hidden" aria-label="Lignes et véhicules">
+      <div className="fleet-heading"><span>BUS / TRAM</span><h2>Sur le réseau</h2></div>
       <div className="shrink-0 border-b border-zinc-800 p-2 lg:hidden">
         <div className="flex items-center gap-2">
           <label className="min-w-0 flex-1">
@@ -106,7 +108,8 @@ export function FleetPanel({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Rechercher"
+            placeholder="Filtrer les véhicules"
+            aria-label="Filtrer les véhicules du réseau"
             className="h-9 w-full rounded-md border border-zinc-800 bg-zinc-900 pl-10 pr-3 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-sky-400"
           />
         </label>
@@ -145,7 +148,8 @@ export function FleetPanel({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Rechercher un véhicule, arrêt, ligne"
+            placeholder="Véhicule, arrêt ou ligne"
+            aria-label="Filtrer les véhicules du réseau"
             className="h-11 w-full rounded-md border border-zinc-800 bg-zinc-900 pl-10 pr-3 text-sm text-zinc-100 outline-none transition placeholder:text-zinc-600 focus:border-sky-400"
           />
         </label>
@@ -154,9 +158,7 @@ export function FleetPanel({
       {selectedVehicle ? (
         <div className="hidden shrink-0 border-b border-zinc-800 p-4 lg:block">
           <div className="flex items-start gap-3">
-            <span className="text-xl leading-none" aria-hidden="true">
-              {getVehicleEmoji(selectedVehicle)}
-            </span>
+            <SelectedIcon className="h-5 w-5 shrink-0 text-zinc-400" aria-hidden="true" />
             <RouteBadge route={selectedVehicle.route} fallback={selectedVehicle.routeId ?? 'Bus'} />
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-3">
