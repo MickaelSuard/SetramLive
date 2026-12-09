@@ -1,11 +1,11 @@
-import { LngLatBounds, Map as GLMap } from 'maplibre-gl'
+import { LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
 import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
-import { vehicleGeometry, vehicleKind } from '../utils/vehicleModels'
+import { vehicleFront, vehicleGeometry, vehicleKind } from '../utils/vehicleModels'
 import { MapControls } from './MapControls'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
@@ -30,6 +30,7 @@ export function VectorTransitMap(props: VectorProps) {
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
+  const displays = useRef(new Map<string, { marker: GLMarker; element: HTMLButtonElement; signature: string }>())
   const flatZoom = useRef(HOME_ZOOM)
   const actions = useRef(props)
   const [ready, setReady] = useState(false)
@@ -40,7 +41,7 @@ export function VectorTransitMap(props: VectorProps) {
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(visibleVehicles)
+  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(selectedVehicle)
@@ -51,6 +52,7 @@ export function VectorTransitMap(props: VectorProps) {
 
   useEffect(() => {
     if (!container.current) return
+    const mountedDisplays = displays.current
     let map: GLMap
     try {
       map = new GLMap({ container: container.current, style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER,
@@ -98,7 +100,14 @@ export function VectorTransitMap(props: VectorProps) {
         actions.current.onClearVehicle()
       }
     })
-    return () => { window.clearTimeout(timeout); observer.disconnect(); mapRef.current = null; map.remove() }
+    return () => {
+      window.clearTimeout(timeout)
+      observer.disconnect()
+      mountedDisplays.forEach(({ marker }) => marker.remove())
+      mountedDisplays.clear()
+      mapRef.current = null
+      map.remove()
+    }
   }, [onUnavailable])
 
   useEffect(() => {
@@ -148,9 +157,64 @@ export function VectorTransitMap(props: VectorProps) {
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
     const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: mode === '3D'
-      ? animatedVehicles.flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId)) : [] }
+      ? animatedVehicles.flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId, vehicle.trail)) : [] }
     map.getSource<GeoJSONSource>(VEHICLE_MODELS)?.setData(models)
   }, [ready, animatedVehicles, selectedVehicleId, mode])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    const mounted = displays.current
+    function sync() {
+      if (!map) return
+      const zoom = map.getZoom()
+      const bounds = map.getBounds()
+      const visible = new Set<string>()
+      for (const vehicle of mode === '3D' ? animatedVehicles : []) {
+        const selected = vehicle.id === selectedVehicleId
+        if (zoom < 14.5 || (!selected && (zoom < 17 || !bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
+        visible.add(vehicle.id)
+        let display = mounted.get(vehicle.id)
+        if (!display) {
+          const element = document.createElement('button')
+          element.type = 'button'
+          element.setAttribute('role', 'button')
+          element.className = 'vehicle-front-display'
+          element.innerHTML = '<strong></strong><span></span><small></small>'
+          element.addEventListener('click', event => {
+            event.stopPropagation()
+            setSelectedStopId(null)
+            actions.current.onSelectVehicle(vehicle.id)
+          })
+          display = { marker: new GLMarker({ element, anchor: 'bottom' }), element, signature: '' }
+          display.marker.setLngLat(coordinates(vehicleFront(vehicle))).addTo(map)
+          mounted.set(vehicle.id, display)
+        }
+        const line = vehicle.route?.shortName ?? vehicle.routeId ?? (vehicleKind(vehicle) === 'tram' ? 'Tram' : 'Bus')
+        const destination = vehicle.destination ?? 'Destination inconnue'
+        const number = `N° ${vehicle.label}`
+        const signature = JSON.stringify([line, destination, number, selected])
+        if (display.signature !== signature) {
+          display.signature = signature
+          const [route, headsign, fleetNumber] = Array.from(display.element.children)
+          route.textContent = line
+          headsign.textContent = destination
+          fleetNumber.textContent = number
+          display.element.title = `${line} • ${destination} • ${number}`
+          display.element.setAttribute('aria-label', `Ouvrir la fiche : ${line} vers ${destination}, véhicule ${vehicle.label}`)
+          display.element.setAttribute('aria-pressed', String(selected))
+        }
+        // Approximate the height of the roof over the bumper; keep the text upright for touch and keyboard use.
+        const pixelsPerMetre = 512 * 2 ** zoom / (40_075_017 * Math.cos(vehicle.lat * Math.PI / 180))
+        const lift = 8 * pixelsPerMetre * Math.sin(map.getPitch() * Math.PI / 180)
+        display.marker.setOffset([0, -lift]).setLngLat(coordinates(vehicleFront(vehicle)))
+      }
+      for (const [id, { marker }] of mounted) if (!visible.has(id)) { marker.remove(); mounted.delete(id) }
+    }
+    sync()
+    map.on('move', sync)
+    return () => { map.off('move', sync) }
+  }, [ready, mode, animatedVehicles, selectedVehicleId])
 
   useEffect(() => {
     const map = mapRef.current

@@ -101,6 +101,19 @@ button:disabled { cursor: wait; }
 .setram-app .map-detail { position: absolute; z-index: 11; left: var(--content-left); right: auto; bottom: var(--lower-clearance); width: min(370px, calc(100% - 2 * var(--gutter))); max-height: min(34rem, calc(100% - var(--dock-top) - var(--lower-clearance) - 50px)); border-radius: 13px; box-shadow: 0 4px 20px rgb(22 46 37 / 12%); }
 .map-detail { --color-zinc-900: #f1f5f0; --color-zinc-800: #dce5df; --color-zinc-700: #b7c8bf; --color-zinc-500: #54645d; --color-zinc-400: #46564f; --color-zinc-300: #37473f; --color-zinc-200: #27382f; --color-zinc-100: var(--ink); --color-sky-300: #145a49; }
 .setram-app .maplibregl-ctrl-attrib, .setram-app .maplibregl-ctrl-attrib a { color: #2d463b; }
+.vehicle-front-display {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+  column-gap: 5px; max-width: 154px; min-height: 36px; padding: 3px 6px 4px;
+  background: #17191b; border: 1px solid #f5e4ce; border-radius: 5px;
+  box-shadow: 0 2px 6px #0006; color: #ffcb74;
+  font: 650 10px/1.1 ui-monospace, monospace; text-transform: uppercase; text-align: left;
+}
+.vehicle-front-display strong { background: #ffd487; color: #20201c; padding: 2px 3px; border-radius: 2px; }
+.vehicle-front-display span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.vehicle-front-display small { grid-column: 2; color: #ffead0; font-size: 9px; }
+.vehicle-front-display:hover, .vehicle-front-display[aria-pressed="true"], .vehicle-front-display:focus-visible { z-index: 1; border-color: #ffcf7e; }
+.vehicle-front-display:focus-visible { outline: 2px solid #ffcf7e; outline-offset: 2px; }
+.vehicle-front-display[aria-pressed="true"] span, .vehicle-front-display:focus-visible span { white-space: normal; }
 
 @media (max-width: 740px) {
   .setram-app { --map-start: 0px; --header-height: 0px; --gutter: 9px; --dock-top: 9px; --content-left: 9px; --sheet: min(39dvh, 320px); --lower-clearance: calc(var(--sheet) + 22px); }

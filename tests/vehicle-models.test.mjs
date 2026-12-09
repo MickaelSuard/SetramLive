@@ -6,7 +6,21 @@ const base = { lat: 48, lng: 0.2, id: '1', label: '01', bearing: 0 }
 const bus = { ...base, route: { type: 'Bus', color: '#b34235' } }
 const tram = { ...base, id: '2', route: { type: 'Tram', color: '#59b8ec' } }
 
-const bodies = (vehicle) => vehicleGeometry(vehicle).filter((feature) => feature.properties.part === 'body')
+const bodies = (vehicle, trail) => vehicleGeometry(vehicle, false, trail).filter((feature) => feature.properties.part === 'body')
+
+test('la tête tourne vers l’est avant la dernière caisse, encore orientée au nord', () => {
+  const turned = { ...tram, bearing: 90 }
+  const trail = [{ ...tram, lat: 47.9994 }, { ...tram, lng: .19999, bearing: 90 }]
+  const [front, , rear] = bodies(turned, trail).map(({ geometry }) => ranges(geometry.coordinates))
+  assert.ok(front[0] > front[1])
+  assert.ok(rear[0] < rear[1])
+  assert.equal(vehicleGeometry(turned, false, trail).filter(f => f.properties.part === 'hinge').length, 2)
+})
+
+test('l’afficheur 3D est placé à l’avant du bus, et non au centre', () => {
+  const sign = vehicleGeometry({ ...bus, bearing: 90 }).find(f => f.properties.part === 'display')
+  assert.ok(sign && sign.geometry.coordinates[0].every(([lng]) => lng > bus.lng))
+})
 const ranges = (polygon) => [0, 1].map((axis) => {
   const values = polygon[0].map((coordinate) => coordinate[axis])
   return Math.max(...values) - Math.min(...values)
