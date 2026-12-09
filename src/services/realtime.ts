@@ -53,6 +53,7 @@ const gtfsRoot = (
 export async function fetchVehiclePositions(network?: StaticNetwork): Promise<RealtimeSnapshot> {
   const response = await fetch(VEHICLE_POSITIONS_URL, {
     cache: 'no-store',
+    signal: AbortSignal.timeout(8_000),
   })
 
   if (!response.ok) {

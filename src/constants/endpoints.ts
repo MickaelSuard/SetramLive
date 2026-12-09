@@ -14,4 +14,4 @@ export const DEFAULT_CENTER: LatLng = {
   lng: 0.1996,
 }
 
-export const REALTIME_REFRESH_MS = 10_000
+export const REALTIME_REFRESH_MS = 5_000

@@ -61,19 +61,18 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
           error: error instanceof Error ? error.message : 'Lecture du temps réel impossible',
           isRefreshing: false,
         }))
+      } finally {
+        if (alive) intervalId = window.setTimeout(() => { void load() }, REALTIME_REFRESH_MS)
       }
     }
 
     void load(true)
-    intervalId = window.setInterval(() => {
-      void load(false)
-    }, REALTIME_REFRESH_MS)
 
     return () => {
       alive = false
 
       if (intervalId) {
-        window.clearInterval(intervalId)
+        window.clearTimeout(intervalId)
       }
     }
   }, [network])

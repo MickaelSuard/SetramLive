@@ -4,12 +4,18 @@ import type { Vehicle } from '../types/transit'
 import { FIRST_PLAYBACK_MS, interpolateVehicle, predictFirstPosition } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 
-type Track = { from: VehiclePosition; to: Vehicle; target: VehiclePosition; start: number; duration: number }
+type Track = { from: VehiclePosition; to: Vehicle; target: VehiclePosition; start: number; duration: number; correction?: VehiclePosition }
 type AnimatedVehicle = Vehicle & { trail?: readonly VehiclePosition[] }
 const PLAYBACK_MS = REALTIME_REFRESH_MS
 const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz.
 
 function positionAt(track: Track, time: number) {
+  if (track.correction) {
+    const elapsed = time - track.start
+    return elapsed <= PLAYBACK_MS
+      ? interpolateVehicle(track.from, track.correction, elapsed / PLAYBACK_MS)
+      : interpolateVehicle(track.correction, track.target, (elapsed - PLAYBACK_MS) / (track.duration - PLAYBACK_MS))
+  }
   return interpolateVehicle(track.from, track.target, track.duration ? (time - track.start) / track.duration : 1)
 }
 
@@ -23,17 +29,17 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     const prior = tracks.current
     const now = performance.now()
     const nowUtc = Date.now()
-    const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
     const next = new Map(vehicles.map(vehicle => {
       const old = prior.get(vehicle.id)
       if (old && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status
         && ((vehicle.speed ?? 0) > .5) === ((old.to.speed ?? 0) > .5)) {
         return [vehicle.id, { ...old, to: vehicle }]
       }
-      if (old) return [vehicle.id, { from: positionAt(old, now), to: vehicle, target: vehicle, start: now, duration: PLAYBACK_MS }]
       const target = predictFirstPosition(vehicle, nowUtc, FIRST_PLAYBACK_MS)
       const moves = target.lat !== vehicle.lat || target.lng !== vehicle.lng
-      return [vehicle.id, { from: vehicle, to: vehicle, target, start: now, duration: moves ? FIRST_PLAYBACK_MS : 0 }]
+      return [vehicle.id, { from: old ? positionAt(old, now) : vehicle, to: vehicle, target, start: now,
+        duration: moves ? FIRST_PLAYBACK_MS : old ? PLAYBACK_MS : 0,
+        correction: moves && old ? predictFirstPosition(vehicle, nowUtc, PLAYBACK_MS) : undefined }]
     }))
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
@@ -41,10 +47,10 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     let raf = 0
     let last = -Infinity
     const tick = (time: number) => {
-      const done = preference.matches || trackList.every(track => time - track.start >= track.duration)
+      const done = trackList.every(track => time - track.start >= track.duration)
       if (done || time - last >= FRAME_MS) {
         last = time
-        const positions = preference.matches ? vehicles : trackList.map(track => ({ ...track.to, ...positionAt(track, time) }))
+        const positions = trackList.map(track => ({ ...track.to, ...positionAt(track, time) }))
         setFrame(traceTrams ? positions.map(vehicle => {
           if (vehicle.route?.type !== 'Tram') return vehicle
           let trail = trails.current.get(vehicle.id) ?? []
