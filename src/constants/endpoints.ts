@@ -6,6 +6,9 @@ export const VEHICLE_POSITIONS_URL =
 export const STATIC_GTFS_URL =
   'https://www.data.gouv.fr/api/1/datasets/r/dee9adc5-044c-4f68-9cd3-eefbdf7a6abd'
 
+export const TRIP_UPDATES_URL =
+  'https://proxy.transport.data.gouv.fr/resource/setram-lemans-gtfs-rt-trip-update'
+
 export const SETRAM_DATASET_URL =
   'https://transport.data.gouv.fr/datasets/gtfs-du-reseau-des-transports-bus-et-tramway-setram-circulant-sur-le-territoire-le-mans-metropole'
 

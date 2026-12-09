@@ -1,5 +1,7 @@
 import * as GtfsRealtimeBindings from 'gtfs-realtime-bindings'
-import { VEHICLE_POSITIONS_URL } from '../constants/endpoints'
+import { TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL } from '../constants/endpoints'
+import { collectLivePassages } from '../utils/livePassages'
+import type { PassageFeed } from '../utils/livePassages'
 import type { RealtimeSnapshot, StaticNetwork, Vehicle } from '../types/transit'
 import { vehicleJourney } from '../utils/vehicle'
 
@@ -49,6 +51,13 @@ const gtfsRoot = (
     ? GtfsRealtimeBindings
     : (GtfsRealtimeBindings as unknown as { default: GtfsRoot }).default
 ) as unknown as GtfsRoot
+
+export async function fetchLivePassages(signal: AbortSignal) {
+  const response = await fetch(TRIP_UPDATES_URL, { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) })
+  if (!response.ok) return []
+  const data = gtfsRoot.transit_realtime.FeedMessage.decode(new Uint8Array(await response.arrayBuffer())) as unknown as PassageFeed
+  return collectLivePassages(data, Date.now() / 1000)
+}
 
 export async function fetchVehiclePositions(network?: StaticNetwork): Promise<RealtimeSnapshot> {
   const response = await fetch(VEHICLE_POSITIONS_URL, {

@@ -1,10 +1,9 @@
 import { TramFront } from 'lucide-react'
 import { formatClock } from '../utils/time'
 
-type HeaderProps = { feedTimestamp?: number; isRefreshing: boolean; hasError: boolean }
+type HeaderProps = { status: string; feedTimestamp?: number; isRefreshing: boolean; hasError: boolean }
 
-export function Header({ feedTimestamp, isRefreshing, hasError }: HeaderProps) {
-  const status = hasError ? 'Flux indisponible' : feedTimestamp ? 'En direct' : 'Connexion…'
+export function Header({ feedTimestamp, isRefreshing, hasError, status }: HeaderProps) {
   return (
     <header className="setram-header glass">
       <div className="setram-brand">

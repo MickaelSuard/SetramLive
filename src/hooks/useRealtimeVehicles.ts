@@ -57,7 +57,7 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
         const fetchedAt = Date.now()
         setState(current => {
           const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
-          return { ...current, fleet, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
+          return { ...current, fleet, fetchedAt, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
             error: error instanceof Error ? error.message : 'Lecture du temps réel impossible', isRefreshing: false }
         })
       } finally {

@@ -7,9 +7,11 @@ import { RouteBadge } from './RouteBadge'
 type VehicleInfoPanelProps = {
   vehicle: Vehicle
   onClose: () => void
+  following: boolean
+  onResumeFollow: () => void
 }
 
-export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
+export function VehicleInfoPanel({ vehicle, onClose, following, onResumeFollow }: VehicleInfoPanelProps) {
   const VehicleIcon = vehicle.route?.type === 'Tram' ? TramFront : BusFront
   return (
     <div
@@ -33,7 +35,7 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
               title="Fermer"
               aria-label="Fermer la fiche véhicule"
               onClick={onClose}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -41,7 +43,8 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
         </div>
       </div>
 
-      <p className="mt-1 px-1 text-xs font-medium text-zinc-500">{vehicle.signalLost ? 'Signal interrompu' : vehicle.dwelling ? `À quai${vehicle.stopName ? ` · ${vehicle.stopName}` : ''}` : 'Suivi actif'}</p>
+      <p className="mt-1 px-1 text-xs font-medium text-zinc-500">{vehicle.signalLost ? 'Signal interrompu' : vehicle.dwelling ? `À quai${vehicle.stopName ? ` · ${vehicle.stopName}` : ''}` : following ? 'Suivi actif' : 'Suivi en pause'}</p>
+      {!following && <button type="button" className="min-h-11 rounded-md px-2 text-sm font-semibold text-sky-300" onClick={onResumeFollow}>Reprendre le suivi</button>}
       <div className="mt-2 grid grid-cols-2 gap-x-4 text-xs sm:mt-3 sm:text-sm">
         <InfoItem icon={Compass} label="Sens" value={formatDirection(vehicle)} />
         <InfoItem icon={Gauge} label="Vitesse" value={formatSpeed(vehicle.speed)} />

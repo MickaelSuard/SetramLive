@@ -122,6 +122,8 @@ button:disabled { cursor: wait; }
 .vehicle-front-display:hover, .vehicle-front-display[aria-pressed="true"], .vehicle-front-display:focus-visible { z-index: 1; border-color: #ffcf7e; }
 .vehicle-front-display:focus-visible { outline: 2px solid #ffcf7e; outline-offset: 2px; }
 .setram-app .vehicle-boarding { width: 1px; height: 1px; pointer-events: none; }
+.map-live-status { display: none; }
+.leaflet-container:not([data-boarding-close]) .vehicle-boarding { display: none; }
 .boarding-passenger {
   position: absolute; left: -8px; bottom: 0; width: 17px; height: 23px; color: #2ab5a8;
   filter: drop-shadow(0 1px 1.5px #1c232a52);
@@ -154,12 +156,15 @@ button:disabled { cursor: wait; }
   .setram-app:has(.map-detail) .setram-fleet { display: none; }
   .setram-app .map-detail { max-height: 45dvh; }
   .setram-header { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); padding: 0; border: 0; white-space: nowrap; }
+  .map-live-status { position: absolute; z-index: 6; left: var(--gutter); top: calc(var(--dock-top) + 52px); display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border-radius: 7px; font-size: 11px; pointer-events: none; }
+  .map-live-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #95651e; }
+  .map-live-status[data-live="true"]::before { background: #157352; }
   .setram-fleet, .setram-fleet[data-collapsed="true"] { top: auto; bottom: 16px; width: auto; inset-inline: var(--gutter); height: var(--sheet); border: 1px solid var(--edge); border-radius: 13px; background: var(--glass); }
   .fleet-heading { padding-inline: 14px; font-size: 17px; }
   .fleet-options-toggle { display: flex; align-items: center; gap: 7px; min-height: 44px; padding-inline: 6px; color: var(--accent); font-size: 13px; font-weight: 650; }
   .fleet-options[data-expanded="false"] { display: none; }
   .fleet-filters { padding-inline: 10px; gap: 2px; }
-  .fleet-inputs { grid-template-columns: 1fr 1fr; gap: 8px; }
+
   .fleet-layers { border-bottom: 1px solid var(--edge); }
   .fleet-list { padding-inline: 10px; }
   .setram-footer, .map-key { display: none; }

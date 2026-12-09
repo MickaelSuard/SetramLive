@@ -8,7 +8,7 @@ import type { LatLng, StaticNetwork, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
 
 import { MapControls } from './MapControls'
-import { boardingMarkup } from './boardingMarkup'
+import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
 import type { TransitMapProps } from './TransitMap'
@@ -25,13 +25,14 @@ const ROUTE_LAYER = 'setram-routes'
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
 type Mode = '2D' | '3D'
-type VectorProps = TransitMapProps & { onUnavailable: () => void }
+type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; onModeChange: (mode: Mode) => void }
 
 export function VectorTransitMap(props: VectorProps) {
   const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, showStops, showRoutes, loading, onUnavailable } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
+  const pointerOnMap = useRef(false)
   const displays = useRef(new Map<string, { marker: GLMarker; element: HTMLButtonElement; signature: string }>())
   const boardingScenes = useRef(new Map<string, GLMarker>())
   const flatZoom = useRef(HOME_ZOOM)
@@ -93,6 +94,13 @@ export function VectorTransitMap(props: VectorProps) {
       return features.find(({ layer }) => layer.id !== STOP_LAYER) ?? features[0]
     }
     map.on('mousemove', (event) => { map.getCanvas().style.cursor = hit(event) ? 'pointer' : '' })
+    const pointerEvents = new AbortController()
+    map.getCanvas().addEventListener('pointerdown', () => { pointerOnMap.current = true }, { signal: pointerEvents.signal })
+    const endPointer = () => { pointerOnMap.current = false }
+    window.addEventListener('pointerup', endPointer, { signal: pointerEvents.signal })
+    window.addEventListener('pointercancel', endPointer, { signal: pointerEvents.signal })
+    window.addEventListener('blur', endPointer, { signal: pointerEvents.signal })
+    map.on('dragstart', () => actions.current.onPauseFollow())
     map.on('click', (event) => {
       const feature = hit(event)
       const id = feature?.properties.key
@@ -108,6 +116,8 @@ export function VectorTransitMap(props: VectorProps) {
     return () => {
       window.clearTimeout(timeout)
       observer.disconnect()
+      pointerEvents.abort()
+      endPointer()
       mountedDisplays.forEach(({ marker }) => marker.remove())
       mountedDisplays.clear()
       mountedScenes.forEach(marker => marker.remove())
@@ -179,10 +189,10 @@ export function VectorTransitMap(props: VectorProps) {
       const bounds = map.getBounds()
       const visible = new Set<string>()
       const activeScenes = new Set<string>()
-      if (zoom >= 14) for (const vehicle of animatedVehicles) {
+      if (zoom >= BOARDING_DETAIL_ZOOM) for (const vehicle of animatedVehicles) {
         if (activeScenes.size >= 16 || !vehicleIsBoarding(vehicle) || !bounds.contains(coordinates(vehicle))) continue
         activeScenes.add(vehicle.id)
-        const spatial = mode === '3D' && zoom >= 14.5
+        const spatial = mode === '3D'
         const { door, pavement } = vehicleBoardingPoints(vehicle, spatial)
         const point = coordinates(door)
         const entrance = map.project(point), outside = map.project(coordinates(pavement))
@@ -267,21 +277,21 @@ export function VectorTransitMap(props: VectorProps) {
 
   useEffect(() => {
     const map = mapRef.current
-    if (!ready || !map || !selectedVehicleId || !selectedPoint.current) return
+    if (!props.following || !ready || !map || !selectedVehicleId || !selectedPoint.current) return
     map.easeTo({ center: coordinates(selectedPoint.current), zoom: Math.max(mode === '3D' ? 17.45 : 15, map.getZoom()),
       offset: focusOffset(map), duration: duration() })
-  }, [ready, selectedVehicleId, mode])
+  }, [ready, selectedVehicleId, mode, props.following])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!ready || !map || !followedVehicle || map.isMoving()) return
+    if (!props.following || !ready || !map || !followedVehicle || pointerOnMap.current || map.isMoving()) return
     const position = mode === '3D' ? vehicleMapPosition(followedVehicle) : followedVehicle
     const point = map.project(coordinates(position))
     const center = map.project(map.getCenter())
     const [dx, dy] = focusOffset(map)
     const x = point.x - dx, y = point.y - dy
     if (Math.hypot(center.x - x, center.y - y) >= .7) map.setCenter(map.unproject([x, y]))
-  }, [ready, followedVehicle, mode])
+  }, [ready, followedVehicle, mode, props.following])
 
   useEffect(() => {
     const map = mapRef.current
@@ -289,7 +299,8 @@ export function VectorTransitMap(props: VectorProps) {
     fit(map, routePoints)
   }, [ready, routePoints, selectedVehicleId])
 
-  function changeMode(next: Mode) {
+  useEffect(() => {
+    const next = props.preferredMode
     const map = mapRef.current
     if (mode === next || !ready || !map) return
     const spatial = next === '3D'
@@ -314,7 +325,7 @@ export function VectorTransitMap(props: VectorProps) {
       map.setMaxPitch(0)
     }
     setMode(next)
-  }
+  }, [ready, mode, props.preferredMode])
 
   return (
     <div className="transit-map" ref={frame} data-map-ready={ready} data-pitch="0" data-vehicle-renderer={mode === '2D' ? 'pictograms' : 'volumes'} data-bus-count={busCount} data-tram-count={tramCount}>
@@ -329,8 +340,8 @@ export function VectorTransitMap(props: VectorProps) {
         </select>
       )}
       <div className="map-modes" role="group" aria-label="Perspective de la carte">
-        <button type="button" aria-pressed={mode === '2D'} disabled={!ready} onClick={() => changeMode('2D')}>2D</button>
-        <button type="button" aria-pressed={mode === '3D'} disabled={!ready} onClick={() => changeMode('3D')}>3D</button>
+        <button type="button" aria-pressed={mode === '2D'} disabled={!ready} onClick={() => props.onModeChange('2D')}>2D</button>
+        <button type="button" aria-pressed={mode === '3D'} disabled={!ready} onClick={() => props.onModeChange('3D')}>3D</button>
       </div>
       <MapControls onZoomIn={() => mapRef.current?.zoomIn({ duration: duration() })}
         onZoomOut={() => mapRef.current?.zoomOut({ duration: duration() })}
@@ -343,7 +354,7 @@ export function VectorTransitMap(props: VectorProps) {
         }} />
       <div className="map-key glass" aria-label="Légende des arrêts"><span><i />Bus</span><span><i />Tram</span><span><i />Mixte</span></div>
       {(!ready || loading) && <div className="map-status" role="status">{ready ? 'Chargement du réseau…' : 'Chargement du fond de carte…'}</div>}
-      {selectedVehicle && <VehicleInfoPanel vehicle={selectedVehicle} onClose={props.onClearVehicle} />}
+      {selectedVehicle && <VehicleInfoPanel vehicle={selectedVehicle} onClose={props.onClearVehicle} following={props.following} onResumeFollow={props.onResumeFollow} />}
       {selectedStop && network && <StopInfoPanel stop={selectedStop} network={network} vehicles={allVehicles}
         onClose={() => setSelectedStopId(null)} onSelectVehicle={(id) => { setSelectedStopId(null); props.onSelectVehicle(id) }} />}
     </div>

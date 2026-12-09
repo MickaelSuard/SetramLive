@@ -6,6 +6,7 @@ import { MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
+import { BOARDING_DETAIL_ZOOM } from './boardingMarkup'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
@@ -24,6 +25,9 @@ export type TransitMapProps = {
   loading: boolean
   onSelectVehicle: (vehicleId: string) => void
   onClearVehicle: () => void
+  following: boolean
+  onPauseFollow: () => void
+  onResumeFollow: () => void
 }
 
 type Viewport = {
@@ -47,7 +51,7 @@ export function TransitMap({
   showRoutes,
   loading,
   onSelectVehicle,
-  onClearVehicle,
+  onClearVehicle, following, onPauseFollow, onResumeFollow,
 }: TransitMapProps) {
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null)
 
@@ -142,6 +146,7 @@ export function TransitMap({
             vehicles={vehicles}
             selectedVehicle={animatedVehicles.find(vehicle => vehicle.id === selectedVehicleId)}
             selectedVehicleId={selectedVehicleId}
+            following={following} onPauseFollow={onPauseFollow}
             selectedRouteId={selectedRouteId}
           />
 
@@ -178,7 +183,7 @@ export function TransitMap({
           <LegendMarker variant="mixed" label="Mixte" />
         </div>
 
-        {selectedVehicle ? <VehicleInfoPanel vehicle={selectedVehicle} onClose={onClearVehicle} /> : null}
+        {selectedVehicle ? <VehicleInfoPanel vehicle={selectedVehicle} onClose={onClearVehicle} following={following} onResumeFollow={onResumeFollow} /> : null}
         {selectedStop && network && !selectedVehicle ? (
           <StopInfoPanel
             stop={selectedStop}
@@ -274,17 +279,20 @@ function MapViewportController({
   vehicles,
   selectedVehicle,
   selectedVehicleId,
-  selectedRouteId,
+  selectedRouteId, following, onPauseFollow,
 }: {
   network?: StaticNetwork
   vehicles: Vehicle[]
   selectedVehicle?: Vehicle
   selectedVehicleId: string | null
   selectedRouteId: string | null
+  following: boolean
+  onPauseFollow: () => void
 }) {
   const map = useMap()
   const initialFitDone = useRef(false)
   const previousVehicleId = useRef<string | null>(null)
+  useEffect(() => { map.on('dragstart', onPauseFollow); return () => { map.off('dragstart', onPauseFollow) } }, [map, onPauseFollow])
   const previousRouteId = useRef<string | null>(null)
 
   useEffect(() => {
@@ -298,15 +306,15 @@ function MapViewportController({
 
   useEffect(() => {
     const changed = selectedVehicleId !== previousVehicleId.current
-    previousVehicleId.current = selectedVehicleId
-    if (!selectedVehicle) return
+    previousVehicleId.current = following ? selectedVehicleId : null
+    if (!following || !selectedVehicle) return
     const center: [number, number] = [selectedVehicle.lat, selectedVehicle.lng]
     if (changed) map.setView(center, Math.max(15, map.getZoom()), { animate: false })
     else {
       const current = map.getCenter()
       if (map.latLngToContainerPoint(center).distanceTo(map.latLngToContainerPoint(current)) >= .7) map.panTo(center, { animate: false })
     }
-  }, [map, selectedVehicle, selectedVehicleId])
+  }, [map, selectedVehicle, selectedVehicleId, following])
 
   useEffect(() => {
     if (selectedRouteId === previousRouteId.current) {
@@ -330,6 +338,13 @@ function MapViewportController({
 
 function MapResizeController() {
   const map = useMap()
+  useEffect(() => {
+    const container = map.getContainer()
+    function syncBoardingZoom() { container.toggleAttribute('data-boarding-close', map.getZoom() >= BOARDING_DETAIL_ZOOM) }
+    syncBoardingZoom()
+    map.on('zoomend', syncBoardingZoom)
+    return () => { map.off('zoomend', syncBoardingZoom); container.removeAttribute('data-boarding-close') }
+  }, [map])
 
   useEffect(() => {
     const container = map.getContainer()

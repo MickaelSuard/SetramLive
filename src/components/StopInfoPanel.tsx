@@ -1,7 +1,9 @@
-import { BusFront, ChevronRight, Clock, MapPin, TramFront, X } from 'lucide-react'
+import { BusFront, ChevronRight, MapPin, TramFront, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Route, StaticNetwork, Stop, Vehicle } from '../types/transit'
-import { getStopTransportKind, getUpcomingDepartures } from '../utils/schedule'
+import { getStopTransportKind } from '../utils/schedule'
+import { fetchLivePassages } from '../services/realtime'
+import type { LivePassage } from '../utils/livePassages'
 import { RouteBadge } from './RouteBadge'
 
 type StopInfoPanelProps = {
@@ -13,22 +15,29 @@ type StopInfoPanelProps = {
 }
 
 export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicle }: StopInfoPanelProps) {
-  const [now, setNow] = useState(() => new Date())
+  const [live, setLive] = useState<{ rows: LivePassage[]; now: number }>({ rows: [], now: 0 })
   const transportKind = getStopTransportKind(stop)
   const routes = useMemo(
     () => stop.routeIds.map((routeId) => network.routesById[routeId]).filter((route): route is Route => Boolean(route)),
     [network.routesById, stop.routeIds],
   )
-  const upcomingDepartures = useMemo(() => getUpcomingDepartures(network, stop, now), [network, now, stop])
+  const upcomingDepartures = live.rows.filter(row => row.stopId === stop.id || network.stopsById[row.stopId]?.parentStation === stop.id).slice(0, 16)
   const vehiclesByTripId = useMemo(
-    () => new Map(vehicles.filter((vehicle) => vehicle.tripId).map((vehicle) => [vehicle.tripId, vehicle])),
+    () => new Map(vehicles.filter((vehicle) => vehicle.tripId && !vehicle.signalLost).map((vehicle) => [vehicle.tripId, vehicle])),
     [vehicles],
   )
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 30_000)
-
-    return () => window.clearInterval(timer)
+    const controller = new AbortController()
+    let next: number | undefined
+    async function refresh() {
+      const rows = await fetchLivePassages(controller.signal).catch(() => [])
+      if (controller.signal.aborted) return
+      setLive({ rows, now: Date.now() / 1000 })
+      next = window.setTimeout(refresh, 15_000)
+    }
+    void refresh()
+    return () => { controller.abort(); window.clearTimeout(next) }
   }, [])
 
   return (
@@ -60,7 +69,7 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
               title="Fermer"
               aria-label="Fermer la fiche arrêt"
               onClick={onClose}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-zinc-400 transition hover:bg-zinc-900 hover:text-zinc-100"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -76,56 +85,33 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
         </div>
       </div>
 
-      <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <h3 className="text-xs font-semibold uppercase text-zinc-500">Prochains passages</h3>
-          <span className="inline-flex items-center gap-1 rounded-md bg-zinc-900 px-2 py-1 text-xs text-zinc-400">
-            <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-            3 h
-          </span>
-        </div>
-
+      {upcomingDepartures.length > 0 && <div className="min-h-0 overflow-y-auto overscroll-contain p-3">
+        <h3 className="mb-2 text-xs font-semibold uppercase text-zinc-500">Passages en temps réel</h3>
         <div className="space-y-2">
-          {upcomingDepartures.map((departure) => {
-            const liveVehicle = vehiclesByTripId.get(departure.tripId)
-
-            return (
-            <button
-              key={`${departure.tripId}-${departure.stopId}-${departure.dueAt.getTime()}`}
-              type="button"
-              disabled={!liveVehicle}
-              onClick={() => liveVehicle && onSelectVehicle(liveVehicle.id)}
-              title={liveVehicle ? `Voir le véhicule ${liveVehicle.label} sur la carte` : 'Véhicule pas encore géolocalisé'}
-              className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-md bg-zinc-900 p-2.5 text-left transition enabled:hover:bg-zinc-800 enabled:active:bg-zinc-700"
-            >
-              <RouteBadge route={departure.route} fallback={departure.routeId} />
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium">
-                  {departure.headsign ? `vers ${departure.headsign}` : departure.route?.longName ?? 'Destination non renseignée'}
-                </div>
-                <div className="truncate text-xs text-zinc-500">{departure.route?.type ?? 'Transport'}</div>
-              </div>
-              <div className="flex items-center gap-1.5 text-right">
-                <div>
-                  <div className="text-sm font-semibold tabular-nums">{departure.timeLabel}</div>
-                  <div className="text-xs text-sky-300">{departure.relativeLabel}</div>
-                </div>
-                {liveVehicle ? <ChevronRight className="h-4 w-4 text-zinc-500" aria-hidden="true" /> : null}
-              </div>
+          {upcomingDepartures.map(({ tripId, stopId, dueAt, routeId }) => {
+            const trip = network.tripsById[tripId]
+            const id = routeId ?? trip?.routeId
+            const route = id ? network.routesById[id] : undefined
+            const vehicle = vehiclesByTripId.get(tripId)
+            const minutes = Math.max(0, Math.ceil((dueAt - live.now) / 60))
+            return <button key={JSON.stringify([tripId, stopId, dueAt])} type="button" disabled={!vehicle}
+              onClick={() => vehicle && onSelectVehicle(vehicle.id)}
+              className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-md bg-zinc-900 p-2.5 text-left enabled:hover:bg-zinc-800">
+              <RouteBadge route={route} fallback={id ?? '–'} />
+              <span className="truncate text-sm font-medium">{trip?.headsign ? `vers ${trip.headsign}` : route?.shortName}</span>
+              <span className="flex items-center gap-1 text-right text-xs">
+                <span><strong className="block tabular-nums">{mansTime.format(dueAt * 1000)}</strong><span className="text-sky-300">{minutes ? `Dans ${minutes} min` : 'Maintenant'}</span></span>
+                {vehicle && <ChevronRight className="h-4 w-4" aria-hidden="true" />}
+              </span>
             </button>
-            )
           })}
-
-          {!upcomingDepartures.length ? (
-            <div className="rounded-md border border-zinc-800 bg-zinc-900 p-3 text-sm text-zinc-400">
-              Aucun passage prévu dans les 3 prochaines heures.
-            </div>
-          ) : null}
         </div>
-      </div>
+      </div>}
     </div>
   )
 }
+
+const mansTime = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' })
 
 function getStopKindLabel(kind: ReturnType<typeof getStopTransportKind>) {
   if (kind === 'tram') {
