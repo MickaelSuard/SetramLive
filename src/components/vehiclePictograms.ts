@@ -37,9 +37,10 @@ const artwork = {
 const arrow = 'M51 12H57V8L66 14L57 20V16H51Z'
 const arrow3D = 'M43 11H51V7L61 14L51 21V17H43Z'
 const spriteWidth = 88
+const boardingDoor = [['#172127', 'M20 17H28V23H20Z'], ['#ffcc6d', 'M20 21H28V23H20Z']] as const
 
-export function vehiclePictogramSvg(kind: keyof typeof artwork, hasHeading: boolean) {
-  const paths = artwork[kind].map(([color, d]) => `<path fill="${color}" d="${d}"/>`).join('')
+export function vehiclePictogramSvg(kind: keyof typeof artwork, hasHeading: boolean, boarding = false) {
+  const paths = [...artwork[kind], ...(boarding ? boardingDoor : [])].map(([color, d]) => `<path fill="${color}" d="${d}"/>`).join('')
   return `<svg viewBox="-20 0 ${spriteWidth} 28" width="77" height="25" aria-hidden="true">${paths}${hasHeading ? `<path fill="#132922" d="${arrow}"/>` : ''}</svg>`
 }
 
@@ -67,11 +68,19 @@ export function addVehiclePictograms(map: GLMap) {
     pen.fill(pointer)
 
     map.addImage(`vehicle-${kind}`, pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
+    for (const [color, path] of boardingDoor) {
+      pen.fillStyle = color
+      pen.fill(new Path2D(path))
+    }
+    map.addImage(`vehicle-${kind}-boarding`, pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
+    pen.clearRect(50, 0, spriteWidth - 70, 28)
+    map.addImage(`vehicle-${kind}-boarding-unknown`, pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
     if (kind === 'bus') {
       pen.clearRect(-20, 0, spriteWidth, 28)
       pen.save()
       pen.translate(5, 0) // Keep the 3D arrow anchored as before on the wider sprite.
       const direction = new Path2D(arrow3D)
+      pen.fillStyle = '#132922'
       pen.strokeStyle = '#fff'
       pen.lineWidth = 1.7
       pen.fill(direction)

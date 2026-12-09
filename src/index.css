@@ -121,7 +121,27 @@ button:disabled { cursor: wait; }
 .vehicle-front-display small { grid-column: 2; color: #ffead0; font-size: 9px; }
 .vehicle-front-display:hover, .vehicle-front-display[aria-pressed="true"], .vehicle-front-display:focus-visible { z-index: 1; border-color: #ffcf7e; }
 .vehicle-front-display:focus-visible { outline: 2px solid #ffcf7e; outline-offset: 2px; }
+.setram-app .vehicle-boarding { width: 1px; height: 1px; pointer-events: none; }
+.boarding-passenger {
+  position: absolute; left: -8px; bottom: 0; width: 17px; height: 23px; color: #2ab5a8;
+  filter: drop-shadow(0 1px 1.5px #1c232a52);
+  animation: board-vehicle 3s linear infinite both;
+}
+.boarding-passenger:nth-child(2) { color: #ed8c46; animation-delay: -1.5s; }
+.boarding-legs { transform-box: fill-box; transform-origin: center top; animation: boarding-steps .36s ease-in-out infinite alternate; }
+.setram-vehicle-pictogram { display: grid; position: relative; }
+.setram-vehicle-pictogram .vehicle-boarding { position: absolute; left: 50%; top: 78%; --boarding-x: 0px; --boarding-y: 26px; }
+@keyframes board-vehicle {
+  0% { opacity: 0; transform: translate(var(--boarding-x), var(--boarding-y)); }
+  12% { opacity: 1; }
+  62% { opacity: 1; transform: translate(0, -3px); }
+  72%, 100% { opacity: 0; transform: translate(0, -7px); }
+}
+@keyframes boarding-steps { from { transform: skewX(-10deg); } to { transform: skewX(10deg); } }
 @media (prefers-reduced-motion: reduce) {
+  .boarding-passenger, .boarding-legs { animation: none; }
+  .boarding-passenger { transform: translate(var(--boarding-x), var(--boarding-y)); }
+  .boarding-passenger:nth-child(2) { transform: translate(calc(var(--boarding-x) * .5), calc(var(--boarding-y) * .5)); }
   .vehicle-headsign[data-scroll="true"] .vehicle-headsign-text, .vehicle-headsign-text {
     width: auto; white-space: normal; overflow-wrap: anywhere; animation: none;
   }

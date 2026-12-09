@@ -40,6 +40,17 @@ test('bus et tram ont des silhouettes et des carrosseries distinctes', () => {
   assert.ok(vehicleGeometry(tram).some(({ properties }) => properties.part === 'pantograph'))
 })
 
+test('bus et tram ne montrent une porte ouverte que pendant l’embarquement', () => {
+  for (const vehicle of [bus, tram]) {
+    assert.ok(vehicleGeometry(vehicle).some(f => f.properties.part === 'door'))
+    assert.ok(!vehicleGeometry(vehicle).some(f => f.properties.part === 'doorway'))
+    const open = vehicleGeometry({ ...vehicle, dwelling: true })
+    assert.ok(open.some(f => f.properties.part === 'doorway'))
+    assert.ok(open.some(f => f.properties.part === 'step'))
+    assert.ok(!vehicleGeometry({ ...vehicle, dwelling: true, signalLost: true }).some(f => f.properties.part === 'doorway'))
+  }
+})
+
 test('les extrusions sont valides et identifiables pour la sélection', () => {
   for (const vehicle of [bus, tram]) {
     const features = vehicleGeometry(vehicle)

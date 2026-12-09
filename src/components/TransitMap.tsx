@@ -67,7 +67,7 @@ export function TransitMap({
 
     return [...vehicles, selectedVehicle]
   }, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(displayedVehicles)
+  const animatedVehicles = useAnimatedVehicles(displayedVehicles, false, true, network)
   const displayedShapes = useMemo(() => {
     if (!network || !showRoutes) {
       return []

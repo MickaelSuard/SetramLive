@@ -1,4 +1,4 @@
-import type { RealtimeSnapshot, StaticNetwork, TripStop, Vehicle } from '../types/transit'
+import type { LatLng, RealtimeSnapshot, StaticNetwork, TripStop, Vehicle } from '../types/transit'
 
 const FLEET_GRACE_MS = 35_000
 type FleetState = { entries: Map<string, { vehicle: Vehicle; seenAt: number }>; vehicles: Vehicle[]; feedTimestamp?: number }
@@ -13,9 +13,10 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   for (const vehicle of feedFailed || older ? [] : snapshot.vehicles) {
     const old = entries.get(vehicle.id)
     const outdated = old?.vehicle.timestamp !== undefined && vehicle.timestamp !== undefined && vehicle.timestamp < old.vehicle.timestamp
+    const newPoint = vehicle.timestamp !== undefined && old?.vehicle.timestamp !== undefined && vehicle.timestamp > old.vehicle.timestamp
     if (outdated || (!newer && !old)) continue
     seen.add(vehicle.id)
-    if (!newer && old) {
+    if (!newer && !newPoint && old) {
       entries.set(vehicle.id, { ...old, vehicle: { ...old.vehicle, route: vehicle.route ?? old.vehicle.route,
         stopName: vehicle.stopName ?? old.vehicle.stopName, destination: vehicle.destination ?? old.vehicle.destination,
         upcomingStops: vehicle.upcomingStops ?? old.vehicle.upcomingStops } })
@@ -28,7 +29,7 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
     if (snapshot.fetchedAt - entry.seenAt >= FLEET_GRACE_MS) { entries.delete(id); continue }
     const outdatedPoint = entry.vehicle.timestamp !== undefined && snapshot.fetchedAt - entry.vehicle.timestamp * 1000 > 30_000
     const signalLost = Boolean(outdatedPoint || (newer && !seen.has(id)) || feedFailed || entry.vehicle.signalLost)
-    const vehicle = { ...entry.vehicle, signalLost }
+    const vehicle = { ...entry.vehicle, signalLost, dwelling: isDwellingAtStop({ ...entry.vehicle, signalLost }, snapshot.fetchedAt) }
     entries.set(id, { ...entry, vehicle })
     vehicles.push(vehicle)
   }
@@ -38,10 +39,86 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
 
 export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
 
+const routeCache = new WeakMap<readonly LatLng[], { segments: Segment[]; total: number; scale: number }>()
+type Segment = { a: LatLng; north: number; east: number; length: number; start: number; bearing: number }
+function indexRoute(points: readonly LatLng[]) {
+  const cached = routeCache.get(points)
+  if (cached) return cached
+  const scale = 111_320 * Math.cos((points[0]?.lat ?? 0) * Math.PI / 180)
+  const segments: Segment[] = []
+  let total = 0
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i]
+    const east = (b.lng - a.lng) * scale, north = (b.lat - a.lat) * 111_320
+    const length = Math.hypot(north, east)
+    if (length < .1) continue
+    segments.push({ a, north, east, length, start: total, bearing: (Math.atan2(east, north) * 180 / Math.PI + 360) % 360 })
+    total += length
+  }
+  const route = { segments, total, scale }
+  routeCache.set(points, route)
+  return route
+}
+
+function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition) {
+  let best: { distance: number; offset: number } | undefined
+  let alternative: typeof best
+  for (const segment of route.segments) {
+    if (position.bearing !== undefined && Math.cos((position.bearing - segment.bearing) * Math.PI / 180) < .25) continue
+    const x = (position.lng - segment.a.lng) * route.scale, y = (position.lat - segment.a.lat) * 111_320
+    if (Math.abs(x) > segment.length + 20 || Math.abs(y) > segment.length + 20) continue
+    const t = Math.max(0, Math.min(1, (x * segment.east + y * segment.north) / segment.length ** 2))
+    const distance = Math.hypot(x - t * segment.east, y - t * segment.north)
+    if (distance > 20) continue
+    const candidate = { distance, offset: segment.start + t * segment.length }
+    if (!best || distance < best.distance) {
+      if (best && Math.abs(best.offset - candidate.offset) > 60) alternative = best
+      best = candidate
+    } else if (Math.abs(best.offset - candidate.offset) > 60 && (!alternative || distance < alternative.distance)) alternative = candidate
+  }
+  if (best && alternative && Math.abs(best.offset - alternative.offset) > 60 && alternative.distance <= best.distance + 4) return undefined
+  return best
+}
+
+function routePosition(route: ReturnType<typeof indexRoute>, offset: number): VehiclePosition {
+  let low = 0, high = route.segments.length - 1
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    const segment = route.segments[mid]
+    if (offset >= segment.start + segment.length) low = mid + 1
+    else high = mid
+  }
+  const segment = route.segments[low]
+  const t = (offset - segment.start) / segment.length
+  return { lat: segment.a.lat + t * segment.north / 111_320, lng: segment.a.lng + t * segment.east / route.scale, bearing: segment.bearing }
+}
+
+export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition) {
+  const route = indexRoute(points)
+  const start = projectToRoute(route, from), end = projectToRoute(route, to)
+  const direct = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)
+  if (!start || !end || end.offset <= start.offset || end.offset - start.offset > Math.min(600, direct * 2.5 + 20)) return undefined
+  const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
+  return (t: number) => {
+    if (t <= 0) return from
+    if (t >= 1) return to
+    const point = routePosition(route, start.offset + t * (end.offset - start.offset))
+    const enter = Math.max(0, 1 - t * 5), exit = Math.max(0, 1 - (1 - t) * 5)
+    return { ...point, lat: point.lat + (from.lat - first.lat) * enter + (to.lat - last.lat) * exit,
+      lng: point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit }
+  }
+}
+
+export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' | 'speed' | 'timestamp' | 'signalLost'>, now: number) {
+  const age = vehicle.timestamp === undefined ? Infinity : now - vehicle.timestamp * 1000
+  return !vehicle.signalLost && vehicle.stopStatus === 'stopped' && Boolean(vehicle.stopId)
+    && vehicle.speed !== undefined && vehicle.speed >= 0 && vehicle.speed <= .5 && age >= -2000 && age <= 25_000
+}
+
 export const FIRST_PLAYBACK_MS = 12_000
 
 export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 'speed' | 'timestamp' | 'status' | 'signalLost'>,
-  now: number, elapsed: number): VehiclePosition {
+  now: number, elapsed: number, shape?: readonly LatLng[]): VehiclePosition {
   const { lat, lng, bearing, speed, timestamp, status } = vehicle
   const origin = { lat, lng, bearing }
   const age = timestamp === undefined ? Infinity : now - timestamp * 1000
@@ -49,13 +126,18 @@ export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 's
     || bearing === undefined || !Number.isFinite(bearing) || Math.abs(lat) >= 85) return origin
   // Use the same km/h convention as the vehicle card for this feed.
   const metres = Math.min(8, speed / 3.6) * Math.max(0, Math.min(elapsed, FIRST_PLAYBACK_MS)) / 1000
+  if (shape && metres > 0) {
+    const route = indexRoute(shape)
+    const start = projectToRoute(route, origin)
+    return start ? routePosition(route, Math.min(route.total, start.offset + metres)) : origin
+  }
   const angle = bearing * Math.PI / 180
   return { lat: lat + metres * Math.cos(angle) / 111_320,
     lng: lng + metres * Math.sin(angle) / (111_320 * Math.cos(lat * Math.PI / 180)), bearing }
 }
 
-export function vehicleMotionCorrection(drawn: VehiclePosition, vehicle: Vehicle, now: number, elapsed: number): VehiclePosition {
-  const predicted = predictFirstPosition(vehicle, now, elapsed)
+export function vehicleMotionCorrection(drawn: VehiclePosition, vehicle: Vehicle, now: number, elapsed: number, shape?: readonly LatLng[]): VehiclePosition {
+  const predicted = predictFirstPosition(vehicle, now, elapsed, shape)
   if ((predicted.lng === vehicle.lng && predicted.lat === vehicle.lat) || vehicle.bearing === undefined || drawn.bearing === undefined) return predicted
   const angle = vehicle.bearing * Math.PI / 180
   const north = (predicted.lat - drawn.lat) * 111_320

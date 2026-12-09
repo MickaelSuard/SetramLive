@@ -5,8 +5,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
-import { vehicleFront, vehicleGeometry, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
+import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
+
 import { MapControls } from './MapControls'
+import { boardingMarkup } from './boardingMarkup'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
 import type { TransitMapProps } from './TransitMap'
@@ -31,6 +33,7 @@ export function VectorTransitMap(props: VectorProps) {
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
   const displays = useRef(new Map<string, { marker: GLMarker; element: HTMLButtonElement; signature: string }>())
+  const boardingScenes = useRef(new Map<string, GLMarker>())
   const flatZoom = useRef(HOME_ZOOM)
   const actions = useRef(props)
   const [ready, setReady] = useState(false)
@@ -41,7 +44,7 @@ export function VectorTransitMap(props: VectorProps) {
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true, ready)
+  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true, ready, network)
   const followedVehicle = animatedVehicles.find(({ id }) => id === selectedVehicleId)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
@@ -54,6 +57,7 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     if (!container.current) return
     const mountedDisplays = displays.current
+    const mountedScenes = boardingScenes.current
     let map: GLMap
     try {
       map = new GLMap({ container: container.current, style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER,
@@ -106,6 +110,8 @@ export function VectorTransitMap(props: VectorProps) {
       observer.disconnect()
       mountedDisplays.forEach(({ marker }) => marker.remove())
       mountedDisplays.clear()
+      mountedScenes.forEach(marker => marker.remove())
+      mountedScenes.clear()
       mapRef.current = null
       map.remove()
     }
@@ -154,7 +160,7 @@ export function VectorTransitMap(props: VectorProps) {
     const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(mode === '3D' ? vehicleMapPosition(vehicle) : vehicle, {
       key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
       hasHeading: vehicle.bearing !== undefined,
-      icon: `vehicle-${vehicleKind(vehicle)}${vehicle.bearing === undefined ? '-unknown' : ''}`, rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
+      icon: `vehicle-${vehicleKind(vehicle)}${vehicleIsBoarding(vehicle) ? '-boarding' : ''}${vehicle.bearing === undefined ? '-unknown' : ''}`, rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
     const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: mode === '3D'
@@ -166,11 +172,40 @@ export function VectorTransitMap(props: VectorProps) {
     const map = mapRef.current
     if (!ready || !map) return
     const mounted = displays.current
+    const scenes = boardingScenes.current
     function sync() {
       if (!map) return
       const zoom = map.getZoom()
       const bounds = map.getBounds()
       const visible = new Set<string>()
+      const activeScenes = new Set<string>()
+      if (zoom >= 14) for (const vehicle of animatedVehicles) {
+        if (activeScenes.size >= 16 || !vehicleIsBoarding(vehicle) || !bounds.contains(coordinates(vehicle))) continue
+        activeScenes.add(vehicle.id)
+        const spatial = mode === '3D' && zoom >= 14.5
+        const { door, pavement } = vehicleBoardingPoints(vehicle, spatial)
+        const point = coordinates(door)
+        const entrance = map.project(point), outside = map.project(coordinates(pavement))
+        const dx = outside.x - entrance.x, dy = outside.y - entrance.y
+        const length = Math.hypot(dx, dy) || 1
+        const ux = dx / length, uy = dy / length
+        let scene = scenes.get(vehicle.id)
+        if (!scene) {
+          const element = document.createElement('div')
+          element.className = 'vehicle-boarding'
+          element.setAttribute('aria-hidden', 'true')
+          element.innerHTML = boardingMarkup
+          scene = new GLMarker({ element }).setLngLat(point).addTo(map)
+          scenes.set(vehicle.id, scene)
+        }
+        const element = scene.getElement()
+        const distance = spatial ? Math.max(19, Math.min(42, length)) : 25
+        element.style.setProperty('--boarding-x', `${ux * distance}px`)
+        element.style.setProperty('--boarding-y', `${uy * distance}px`)
+        const threshold = spatial ? 0 : 7
+        scene.setOffset([ux * threshold, uy * threshold]).setLngLat(point)
+      }
+      for (const [id, scene] of scenes) if (!activeScenes.has(id)) { scene.remove(); scenes.delete(id) }
       const positions: { x: number; y: number; halfWidth: number }[] = []
       const candidates = mode === '3D' ? [...animatedVehicles].sort((a, b) => Number(b.id === selectedVehicleId) - Number(a.id === selectedVehicleId)) : []
       for (const vehicle of candidates) {

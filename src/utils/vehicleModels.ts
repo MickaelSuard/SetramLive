@@ -1,7 +1,7 @@
 import type { Feature, Polygon } from 'geojson'
 import type { Vehicle } from '../types/transit'
 
-type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim' | 'direction' | 'display'
+type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim' | 'direction' | 'display' | 'door' | 'doorway' | 'step'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
 const METRES_PER_DEGREE = 111_320
 // Rendering only: enlarge the models and give trams directional tracks without altering feed coordinates.
@@ -31,6 +31,19 @@ export function vehicleMapPosition(vehicle: Vehicle) {
 
 export function vehicleFront(vehicle: Vehicle) {
   return shift(vehicleMapPosition(vehicle), vehicleKind(vehicle) === 'tram' ? COUPLING + TRAM_LENGTH / 2 : BUS_LENGTH / 2)
+}
+
+export function vehicleIsBoarding(vehicle: Pick<Vehicle, 'dwelling' | 'signalLost'>) {
+  return Boolean(vehicle.dwelling && !vehicle.signalLost)
+}
+
+function doorAlong(tram: boolean) { return tram ? 1.65 : 3.2 }
+
+export function vehicleBoardingPoints(vehicle: Vehicle, is3D: boolean) {
+  const tram = vehicleKind(vehicle) === 'tram'
+  const center = is3D ? vehicleMapPosition(vehicle) : vehicle
+  const along = is3D ? doorAlong(tram) + (tram ? COUPLING : 0) : 0
+  return { door: shift(center, along, is3D ? 1.4 : 0), pavement: shift(center, along, 7) }
 }
 
 function turnDelta(from: number, to: number) { return ((to - from + 540) % 360) - 180 }
@@ -102,11 +115,29 @@ export function vehicleGeometry(vehicle: Vehicle, selected = false, trail: reado
   for (const [i, section] of sections.entries()) {
     pose = section
     const bevel = tram && i !== 1 ? 1.05 : 0.40
+    const door = doorAlong(tram)
+    const open = i === 0 && vehicleIsBoarding(vehicle)
+    function sidePanel(part: ModelPart, base: number, top: number, paint: string, panelLength = length) {
+      if (!open) { box(part, 0, panelLength, width, base, top, paint, bevel); return }
+      const w = width / 2, l = panelLength / 2, inset = w - .57
+      polygon(part, 0, [[-w, -l + bevel], [-w + bevel, -l], [w - bevel, -l], [w, -l + bevel],
+        [w, door - .82], [inset, door - .82], [inset, door + .82], [w, door + .82], [w, l - bevel],
+        [w - bevel, l], [-w + bevel, l], [-w, l - bevel], [-w, -l + bevel]], base, top, paint)
+    }
     box('chassis', 0, length - 0.3, width - 0.2, 0.2, 0.65, '#242629')
-    box('body', 0, length, width, 0.65, 2.12, color, bevel)
-    box('trim', 0, length, width, 2.12, 2.28, tram ? '#dd8460' : '#f7e9da', bevel)
-    box('glazing', 0, length - 0.04, width, 2.28, 3.08, '#193437', bevel)
+    sidePanel('body', 0.65, 2.12, color)
+    sidePanel('trim', 2.12, 2.28, tram ? '#dd8460' : '#f7e9da')
+    sidePanel('glazing', 2.28, 3.08, '#193437', length - .04)
     box('roof', 0, length - 0.18, width - 0.06, 3.08, 3.34, tram ? (selected ? '#e58252' : '#c65932') : (selected ? '#fff3de' : '#f5eadd'), bevel)
+    if (i === 0) {
+      if (open) {
+        box('doorway', door, 1.56, .10, .68, 2.75, '#12171b', .03, width / 2 - .54)
+        box('step', door, 1.65, .71, .47, .67, '#f2bb59', .06, width / 2 - .10)
+        for (const offset of [-.93, .93]) box('door', door + offset, .28, .10, .65, 2.75, '#7799a0', .03, width / 2 + .02)
+      } else {
+        for (const offset of [-.42, .42]) box('door', door + offset, .77, .10, .68, 2.75, '#45676d', .03, width / 2 + .02)
+      }
+    }
     for (const side of [-1, 1]) {
       for (const offset of [-length / 4, length / 4]) {
         box('trim', offset, 0.19, 0.10, 2.28, 3.07, '#343a3b', .03, side * width / 2)

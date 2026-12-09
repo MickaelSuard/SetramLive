@@ -72,7 +72,7 @@ export async function fetchVehiclePositions(network?: StaticNetwork): Promise<Re
 
   return {
     vehicles,
-    feedTimestamp: toNumber(feed.header.timestamp),
+    feedTimestamp: Object.hasOwn(feed.header, 'timestamp') ? toNumber(feed.header.timestamp) : undefined,
     fetchedAt: Date.now(),
     version: feed.header.gtfsRealtimeVersion,
   }
@@ -111,14 +111,15 @@ function mapVehicle(entity: FeedMessageLike['entity'][number], network?: StaticN
     tripId,
     directionId: vehicle.trip && Object.hasOwn(vehicle.trip, 'directionId') ? vehicle.trip.directionId : tripId ? network?.tripsById[tripId]?.directionId : undefined,
     stopId,
+    stopStatus,
     destination: journey.destination,
     upcomingStops: journey.upcoming,
     stopName: stop?.parentStationName ?? stop?.name,
     lat,
     lng,
     bearing: Object.hasOwn(position, 'bearing') ? normalizeNumber(position.bearing) : undefined,
-    speed: normalizeNumber(position.speed),
-    timestamp: toNumber(vehicle.timestamp),
+    speed: Object.hasOwn(position, 'speed') ? normalizeNumber(position.speed) : undefined,
+    timestamp: Object.hasOwn(vehicle, 'timestamp') ? toNumber(vehicle.timestamp) : undefined,
     status: getStatusLabel(vehicle.currentStatus),
     route,
   }

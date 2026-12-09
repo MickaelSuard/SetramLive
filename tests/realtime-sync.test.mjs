@@ -32,6 +32,12 @@ test('un même paquet répété ne prolonge pas indéfiniment une position', () 
   assert.deepEqual(repeated?.vehicles, [])
 })
 
+test('un relevé plus récent est accepté même si l’en-tête du flux ne change pas', () => {
+  const first = update(undefined, [bus], 100)
+  const next = update(first, [{ ...bus, lng: .201, timestamp: 104 }], 100, 105_000)
+  assert.equal(next.vehicles[0].lng, .201)
+})
+
 test('les corrections minimes derrière une estimation ne font pas reculer le marqueur', () => {
   const reported = { ...bus, lng: .2001, timestamp: 110 }
   const drawn = { ...bus, lng: .2005 }

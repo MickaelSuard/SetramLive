@@ -3,7 +3,8 @@ import { memo, useMemo } from 'react'
 import { Marker } from 'react-leaflet'
 import type { Vehicle } from '../types/transit'
 import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
-import { vehicleKind } from '../utils/vehicleModels'
+import { vehicleIsBoarding, vehicleKind } from '../utils/vehicleModels'
+import { boardingMarkup } from './boardingMarkup'
 import { vehiclePictogramSvg } from './vehiclePictograms'
 
 type BusMarkerProps = {
@@ -15,20 +16,25 @@ type BusMarkerProps = {
 export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }: BusMarkerProps) {
   const routeLabel = vehicle.route?.shortName ?? vehicle.routeId ?? vehicle.label
   const title = `${getVehicleEmoji(vehicle)} ${routeLabel} · ${formatDirection(vehicle)} · Véhicule ${vehicle.label}`
+  const boarding = vehicleIsBoarding(vehicle)
+  const kind = vehicleKind(vehicle)
+  const bearing = Number.isFinite(vehicle.bearing) ? vehicle.bearing : undefined
+  const routeColor = vehicle.route?.color ?? '#dc2626'
+  const textColor = vehicle.route?.textColor ?? '#ffffff'
   const icon = useMemo(
     () =>
       divIcon({
         className: 'setram-vehicle-icon',
         html: `<span class="setram-vehicle-marker ${selected ? 'setram-vehicle-marker--selected' : ''}">
-          <span style="display:grid;transform:rotate(${Number.isFinite(vehicle.bearing) ? vehicle.bearing! - 90 : 0}deg)">${vehiclePictogramSvg(vehicleKind(vehicle), Number.isFinite(vehicle.bearing))}</span>
+          <span class="setram-vehicle-pictogram" style="transform:rotate(${bearing === undefined ? 0 : bearing - 90}deg)">${vehiclePictogramSvg(kind, bearing !== undefined, boarding)}${boarding ? `<span class="vehicle-boarding" aria-hidden="true">${boardingMarkup}</span>` : ''}</span>
           <span class="setram-vehicle-route" style="background:${escapeHtml(
-            vehicle.route?.color ?? '#dc2626',
-          )};color:${escapeHtml(vehicle.route?.textColor ?? '#ffffff')}">${escapeHtml(routeLabel)}</span>
+            routeColor,
+          )};color:${escapeHtml(textColor)}">${escapeHtml(routeLabel)}</span>
         </span>`,
         iconSize: [52, 58],
         iconAnchor: [26, 29],
       }),
-    [routeLabel, selected, vehicle],
+    [bearing, boarding, kind, routeColor, routeLabel, selected, textColor],
   )
   const eventHandlers = useMemo(
     () => ({

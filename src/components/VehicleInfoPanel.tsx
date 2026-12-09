@@ -41,7 +41,7 @@ export function VehicleInfoPanel({ vehicle, onClose }: VehicleInfoPanelProps) {
         </div>
       </div>
 
-      <p className="mt-1 px-1 text-xs font-medium text-zinc-500">{vehicle.signalLost ? 'Signal interrompu' : 'Suivi actif'}</p>
+      <p className="mt-1 px-1 text-xs font-medium text-zinc-500">{vehicle.signalLost ? 'Signal interrompu' : vehicle.dwelling ? `À quai${vehicle.stopName ? ` · ${vehicle.stopName}` : ''}` : 'Suivi actif'}</p>
       <div className="mt-2 grid grid-cols-2 gap-x-4 text-xs sm:mt-3 sm:text-sm">
         <InfoItem icon={Compass} label="Sens" value={formatDirection(vehicle)} />
         <InfoItem icon={Gauge} label="Vitesse" value={formatSpeed(vehicle.speed)} />
