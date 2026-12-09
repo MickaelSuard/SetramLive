@@ -102,6 +102,7 @@ export type Vehicle = LatLng & {
   speed?: number
   timestamp?: number
   status?: string
+  signalLost?: boolean
   route?: Route
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { Vehicle } from '../types/transit'
-import { FIRST_PLAYBACK_MS, interpolateVehicle, predictFirstPosition } from '../utils/vehicle'
+import { FIRST_PLAYBACK_MS, interpolateVehicle, predictFirstPosition, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 
 type Track = { from: VehiclePosition; to: Vehicle; target: VehiclePosition; start: number; duration: number; correction?: VehiclePosition }
@@ -31,15 +31,16 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     const nowUtc = Date.now()
     const next = new Map(vehicles.map(vehicle => {
       const old = prior.get(vehicle.id)
-      if (old && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status
+      if (old && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status && old.to.signalLost === vehicle.signalLost
         && ((vehicle.speed ?? 0) > .5) === ((old.to.speed ?? 0) > .5)) {
         return [vehicle.id, { ...old, to: vehicle }]
       }
       const target = predictFirstPosition(vehicle, nowUtc, FIRST_PLAYBACK_MS)
       const moves = target.lat !== vehicle.lat || target.lng !== vehicle.lng
-      return [vehicle.id, { from: old ? positionAt(old, now) : vehicle, to: vehicle, target, start: now,
+      const from = old ? positionAt(old, now) : vehicle
+      return [vehicle.id, { from, to: vehicle, target: vehicle.signalLost ? vehicle : moves && old ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS) : target, start: now,
         duration: moves ? FIRST_PLAYBACK_MS : old ? PLAYBACK_MS : 0,
-        correction: moves && old ? predictFirstPosition(vehicle, nowUtc, PLAYBACK_MS) : undefined }]
+        correction: moves && old ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS) : undefined }]
     }))
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)

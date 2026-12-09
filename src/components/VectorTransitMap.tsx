@@ -42,6 +42,7 @@ export function VectorTransitMap(props: VectorProps) {
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
   const animatedVehicles = useAnimatedVehicles(visibleVehicles, true, ready)
+  const followedVehicle = animatedVehicles.find(({ id }) => id === selectedVehicleId)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(selectedVehicle)
@@ -238,6 +239,17 @@ export function VectorTransitMap(props: VectorProps) {
 
   useEffect(() => {
     const map = mapRef.current
+    if (!ready || !map || !followedVehicle || map.isMoving()) return
+    const position = mode === '3D' ? vehicleMapPosition(followedVehicle) : followedVehicle
+    const point = map.project(coordinates(position))
+    const center = map.project(map.getCenter())
+    const [dx, dy] = focusOffset(map)
+    const x = point.x - dx, y = point.y - dy
+    if (Math.hypot(center.x - x, center.y - y) >= .7) map.setCenter(map.unproject([x, y]))
+  }, [ready, followedVehicle, mode])
+
+  useEffect(() => {
+    const map = mapRef.current
     if (!ready || !map || selectedVehicleId || !routePoints?.length) return
     fit(map, routePoints)
   }, [ready, routePoints, selectedVehicleId])
@@ -290,6 +302,7 @@ export function VectorTransitMap(props: VectorProps) {
         onRecenter={() => {
           const map = mapRef.current
           if (!map) return
+          props.onClearVehicle()
           if (vehicles.length) fit(map, vehicles)
           else map.easeTo({ center: CENTER, zoom: HOME_ZOOM, duration: duration() })
         }} />

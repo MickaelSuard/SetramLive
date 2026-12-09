@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import { fetchVehiclePositions } from '../services/realtime'
 import type { LoadStatus, StaticNetwork, Vehicle } from '../types/transit'
+import { reconcileFleet } from '../utils/vehicle'
 
 type RealtimeState = {
   status: LoadStatus
@@ -11,6 +12,7 @@ type RealtimeState = {
   version?: string
   error?: string
   isRefreshing: boolean
+  fleet?: ReturnType<typeof reconcileFleet>
 }
 
 export function useRealtimeVehicles(network?: StaticNetwork) {
@@ -42,25 +44,22 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
           return
         }
 
-        setState({
-          status: 'ready',
-          vehicles: snapshot.vehicles,
-          feedTimestamp: snapshot.feedTimestamp,
-          fetchedAt: snapshot.fetchedAt,
-          version: snapshot.version,
-          isRefreshing: false,
+        setState(current => {
+          const fleet = reconcileFleet(current.fleet, snapshot)
+          return { status: 'ready', fleet, vehicles: fleet.vehicles, feedTimestamp: fleet.feedTimestamp,
+            fetchedAt: snapshot.fetchedAt, version: snapshot.version, isRefreshing: false }
         })
       } catch (error) {
         if (!alive) {
           return
         }
 
-        setState((current) => ({
-          ...current,
-          status: current.vehicles.length ? 'ready' : 'error',
-          error: error instanceof Error ? error.message : 'Lecture du temps réel impossible',
-          isRefreshing: false,
-        }))
+        const fetchedAt = Date.now()
+        setState(current => {
+          const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
+          return { ...current, fleet, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
+            error: error instanceof Error ? error.message : 'Lecture du temps réel impossible', isRefreshing: false }
+        })
       } finally {
         if (alive) intervalId = window.setTimeout(() => { void load() }, REALTIME_REFRESH_MS)
       }

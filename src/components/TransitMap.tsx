@@ -140,7 +140,7 @@ export function TransitMap({
           <MapViewportController
             network={network}
             vehicles={vehicles}
-            selectedVehicle={selectedVehicle}
+            selectedVehicle={animatedVehicles.find(vehicle => vehicle.id === selectedVehicleId)}
             selectedVehicleId={selectedVehicleId}
             selectedRouteId={selectedRouteId}
           />
@@ -169,7 +169,7 @@ export function TransitMap({
             />
           ))}
 
-          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} />
+          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClearVehicle} />
         </MapContainer>
 
         <div className="map-key glass" aria-label="Légende des arrêts">
@@ -297,18 +297,14 @@ function MapViewportController({
   }, [map, vehicles])
 
   useEffect(() => {
-    if (selectedVehicleId === previousVehicleId.current) {
-      return
-    }
-
+    const changed = selectedVehicleId !== previousVehicleId.current
     previousVehicleId.current = selectedVehicleId
-
-    if (selectedVehicle) {
-      map.flyTo(
-        [selectedVehicle.lat, selectedVehicle.lng],
-        Math.max(15, map.getZoom()),
-        { animate: true, duration: 0.45 },
-      )
+    if (!selectedVehicle) return
+    const center: [number, number] = [selectedVehicle.lat, selectedVehicle.lng]
+    if (changed) map.setView(center, Math.max(15, map.getZoom()), { animate: false })
+    else {
+      const current = map.getCenter()
+      if (map.latLngToContainerPoint(center).distanceTo(map.latLngToContainerPoint(current)) >= .7) map.panTo(center, { animate: false })
     }
   }, [map, selectedVehicle, selectedVehicleId])
 
@@ -354,14 +350,14 @@ function MapResizeController() {
   return null
 }
 
-function LeafletMapControls({ points }: { points: LatLng[] }) {
+function LeafletMapControls({ points, onRecenter }: { points: LatLng[]; onRecenter: () => void }) {
   const map = useMap()
 
   return (
     <MapControls
       onZoomIn={() => map.zoomIn(0.5)}
       onZoomOut={() => map.zoomOut(0.5)}
-      onRecenter={() => fitMapToPoints(map, points, 14)}
+      onRecenter={() => { onRecenter(); fitMapToPoints(map, points, 14) }}
     />
   )
 }
