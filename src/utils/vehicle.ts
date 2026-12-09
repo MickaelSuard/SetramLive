@@ -2,6 +2,22 @@ import type { StaticNetwork, TripStop, Vehicle } from '../types/transit'
 
 export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
 
+export const FIRST_PLAYBACK_MS = 4_000
+
+export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 'speed' | 'timestamp' | 'status'>,
+  now: number, elapsed: number): VehiclePosition {
+  const { lat, lng, bearing, speed, timestamp, status } = vehicle
+  const origin = { lat, lng, bearing }
+  const age = timestamp === undefined ? Infinity : now - timestamp * 1000
+  if (age < -2000 || age > 25000 || status !== 'En route' || speed === undefined || !Number.isFinite(speed) || speed <= .5
+    || bearing === undefined || !Number.isFinite(bearing) || Math.abs(lat) >= 85) return origin
+  // Use the same km/h convention as the vehicle card for this feed.
+  const metres = Math.min(24, Math.min(8, speed / 3.6) * Math.max(0, Math.min(elapsed, FIRST_PLAYBACK_MS)) / 1000)
+  const angle = bearing * Math.PI / 180
+  return { lat: lat + metres * Math.cos(angle) / 111_320,
+    lng: lng + metres * Math.sin(angle) / (111_320 * Math.cos(lat * Math.PI / 180)), bearing }
+}
+
 export function interpolateVehicle(from: VehiclePosition, to: VehiclePosition, progress: number): VehiclePosition {
   if (progress <= 0) return from
   if (progress >= 1) return to

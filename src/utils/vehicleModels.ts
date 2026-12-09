@@ -4,8 +4,9 @@ import type { Vehicle } from '../types/transit'
 type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim' | 'direction' | 'display'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
 const METRES_PER_DEGREE = 111_320
-// Schematic models are enlarged for legibility; their GPS centres are unchanged.
-const SYMBOL_SCALE = 2.8
+// Rendering only: enlarge the models and give trams directional tracks without altering feed coordinates.
+const SYMBOL_SCALE = 1.75
+const TRAM_LANE_METRES = 2.6
 
 export function vehicleKind(vehicle: Vehicle): 'bus' | 'tram' {
   return vehicle.route?.type === 'Tram' ? 'tram' : 'bus'
@@ -23,8 +24,13 @@ function shift(pose: Pose, along: number, across = 0): Pose {
     lng: pose.lng + (along * Math.sin(angle) + across * Math.cos(angle)) * scale / Math.cos(pose.lat * Math.PI / 180) }
 }
 
+export function vehicleMapPosition(vehicle: Vehicle) {
+  return vehicleKind(vehicle) === 'tram' && Number.isFinite(vehicle.bearing)
+    ? shift(vehicle, 0, TRAM_LANE_METRES / SYMBOL_SCALE) : vehicle
+}
+
 export function vehicleFront(vehicle: Vehicle) {
-  return shift(vehicle, vehicleKind(vehicle) === 'tram' ? COUPLING + TRAM_LENGTH / 2 : BUS_LENGTH / 2)
+  return shift(vehicleMapPosition(vehicle), vehicleKind(vehicle) === 'tram' ? COUPLING + TRAM_LENGTH / 2 : BUS_LENGTH / 2)
 }
 
 function turnDelta(from: number, to: number) { return ((to - from + 540) % 360) - 180 }
@@ -54,7 +60,7 @@ export function vehicleGeometry(vehicle: Vehicle, selected = false, trail: reado
   const tram = kind === 'tram'
   const color = tram ? '#bc4e29' : '#dc5727'
   const features: Feature<Polygon, ModelProperties>[] = []
-  const front = tram ? shift(vehicle, COUPLING) : vehicle
+  const front = tram ? shift(vehicleMapPosition(vehicle), COUPLING) : vehicle
   const sections: Pose[] = [front]
   const hinges: Pose[] = []
   if (tram) {

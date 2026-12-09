@@ -8,9 +8,15 @@ const tram = { ...base, id: '2', route: { type: 'Tram', color: '#59b8ec' } }
 
 const bodies = (vehicle, trail) => vehicleGeometry(vehicle, false, trail).filter((feature) => feature.properties.part === 'body')
 
+test('deux trams sur le même axe en sens opposés ont des carrosseries latéralement disjointes', () => {
+  const longitudes = vehicle => bodies(vehicle).flatMap(f => f.geometry.coordinates[0].map(([lng]) => lng))
+  const north = longitudes(tram), south = longitudes({ ...tram, bearing: 180 })
+  assert.ok(Math.min(...north) > Math.max(...south))
+})
+
 test('la tête tourne vers l’est avant la dernière caisse, encore orientée au nord', () => {
   const turned = { ...tram, bearing: 90 }
-  const trail = [{ ...tram, lat: 47.9994 }, { ...tram, lng: .19999, bearing: 90 }]
+  const trail = [{ ...tram, lat: 47.9994 }, { ...tram, lat: 47.99996 }, { ...tram, lng: .19999, bearing: 90 }]
   const [front, , rear] = bodies(turned, trail).map(({ geometry }) => ranges(geometry.coordinates))
   assert.ok(front[0] > front[1])
   assert.ok(rear[0] < rear[1])

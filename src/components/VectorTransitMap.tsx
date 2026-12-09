@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
-import { vehicleFront, vehicleGeometry, vehicleKind } from '../utils/vehicleModels'
+import { vehicleFront, vehicleGeometry, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
 import { MapControls } from './MapControls'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
@@ -41,7 +41,7 @@ export function VectorTransitMap(props: VectorProps) {
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true)
+  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true, ready)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(selectedVehicle)
@@ -150,7 +150,7 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
-    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(vehicle, {
+    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(mode === '3D' ? vehicleMapPosition(vehicle) : vehicle, {
       key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
       hasHeading: vehicle.bearing !== undefined,
       icon: `vehicle-${vehicleKind(vehicle)}${vehicle.bearing === undefined ? '-unknown' : ''}`, rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
@@ -170,9 +170,21 @@ export function VectorTransitMap(props: VectorProps) {
       const zoom = map.getZoom()
       const bounds = map.getBounds()
       const visible = new Set<string>()
-      for (const vehicle of mode === '3D' ? animatedVehicles : []) {
+      const positions: { x: number; y: number; halfWidth: number }[] = []
+      const candidates = mode === '3D' ? [...animatedVehicles].sort((a, b) => Number(b.id === selectedVehicleId) - Number(a.id === selectedVehicleId)) : []
+      for (const vehicle of candidates) {
         const selected = vehicle.id === selectedVehicleId
         if (zoom < 14.5 || (!selected && (zoom < 17 || !bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
+        const front = coordinates(vehicleFront(vehicle))
+        const destination = vehicle.destination ?? 'Destination inconnue'
+        // Approximate the height of the roof while keeping the text upright and tappable.
+        const pixelsPerMetre = 512 * 2 ** zoom / (40_075_017 * Math.cos(vehicle.lat * Math.PI / 180))
+        const lift = 5 * pixelsPerMetre * Math.sin(map.getPitch() * Math.PI / 180)
+        const { x, y } = map.project(front)
+        const halfWidth = Math.min(80, 14 + destination.length * 3.1)
+        const screenY = y - lift
+        if (!selected && positions.some(p => Math.abs(p.x - x) < p.halfWidth + halfWidth + 6 && Math.abs(p.y - screenY) < 44)) continue
+        positions.push({ x, y: screenY, halfWidth })
         visible.add(vehicle.id)
         let display = mounted.get(vehicle.id)
         if (!display) {
@@ -180,34 +192,35 @@ export function VectorTransitMap(props: VectorProps) {
           element.type = 'button'
           element.setAttribute('role', 'button')
           element.className = 'vehicle-front-display'
-          element.innerHTML = '<strong></strong><span></span><small></small>'
+          element.innerHTML = '<strong></strong><span class="vehicle-headsign"><span class="vehicle-headsign-text"></span></span><small></small>'
           element.addEventListener('click', event => {
             event.stopPropagation()
             setSelectedStopId(null)
             actions.current.onSelectVehicle(vehicle.id)
           })
           display = { marker: new GLMarker({ element, anchor: 'bottom' }), element, signature: '' }
-          display.marker.setLngLat(coordinates(vehicleFront(vehicle))).addTo(map)
+          display.marker.setLngLat(front).addTo(map)
           mounted.set(vehicle.id, display)
         }
         const line = vehicle.route?.shortName ?? vehicle.routeId ?? (vehicleKind(vehicle) === 'tram' ? 'Tram' : 'Bus')
-        const destination = vehicle.destination ?? 'Destination inconnue'
         const number = `N° ${vehicle.label}`
         const signature = JSON.stringify([line, destination, number, selected])
         if (display.signature !== signature) {
           display.signature = signature
-          const [route, headsign, fleetNumber] = Array.from(display.element.children)
+          const [route, headsign, fleetNumber] = Array.from(display.element.children) as HTMLElement[]
+          const text = headsign.firstElementChild as HTMLElement
           route.textContent = line
-          headsign.textContent = destination
+          text.textContent = destination
           fleetNumber.textContent = number
+          const overflow = Math.max(0, text.offsetWidth - headsign.clientWidth)
+          headsign.dataset.scroll = String(overflow > 0)
+          headsign.style.setProperty('--headsign-shift', `${overflow}px`)
+          headsign.style.setProperty('--headsign-duration', `${2.5 + overflow / 28}s`)
           display.element.title = `${line} • ${destination} • ${number}`
           display.element.setAttribute('aria-label', `Ouvrir la fiche : ${line} vers ${destination}, véhicule ${vehicle.label}`)
           display.element.setAttribute('aria-pressed', String(selected))
         }
-        // Approximate the height of the roof over the bumper; keep the text upright for touch and keyboard use.
-        const pixelsPerMetre = 512 * 2 ** zoom / (40_075_017 * Math.cos(vehicle.lat * Math.PI / 180))
-        const lift = 8 * pixelsPerMetre * Math.sin(map.getPitch() * Math.PI / 180)
-        display.marker.setOffset([0, -lift]).setLngLat(coordinates(vehicleFront(vehicle)))
+        display.marker.setOffset([0, -lift]).setLngLat(front)
       }
       for (const [id, { marker }] of mounted) if (!visible.has(id)) { marker.remove(); mounted.delete(id) }
     }
