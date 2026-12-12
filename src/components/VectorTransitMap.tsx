@@ -4,6 +4,7 @@ import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
+import { followFraction } from '../utils/cameraFollow'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
 
@@ -49,11 +50,12 @@ export function VectorTransitMap(props: VectorProps) {
   const followedVehicle = animatedVehicles.find(({ id }) => id === selectedVehicleId)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
-  const selectedPoint = useRef(selectedVehicle)
+  const selectedPoint = useRef(followedVehicle ?? selectedVehicle)
   const routeShapes = useMemo(() => selectedRouteId ? network?.shapes.filter(({ routeId }) => routeId === selectedRouteId) : network?.shapes, [network, selectedRouteId])
   const routePoints = useMemo(() => selectedRouteId ? routeShapes?.flatMap(({ points }) => points) : undefined, [routeShapes, selectedRouteId])
 
-  useEffect(() => { actions.current = props; selectedPoint.current = selectedVehicle }, [props, selectedVehicle])
+  useEffect(() => { actions.current = props }, [props])
+  useEffect(() => { selectedPoint.current = followedVehicle ?? selectedVehicle }, [followedVehicle, selectedVehicle])
 
   useEffect(() => {
     if (!container.current) return
@@ -193,7 +195,7 @@ export function VectorTransitMap(props: VectorProps) {
         if (activeScenes.size >= 16 || !vehicleIsBoarding(vehicle) || !bounds.contains(coordinates(vehicle))) continue
         activeScenes.add(vehicle.id)
         const spatial = mode === '3D'
-        const { door, pavement } = vehicleBoardingPoints(vehicle, spatial)
+        const { door, pavement } = vehicleBoardingPoints(vehicle, spatial, vehicle.trail)
         const point = coordinates(door)
         const entrance = map.project(point), outside = map.project(coordinates(pavement))
         const dx = outside.x - entrance.x, dy = outside.y - entrance.y
@@ -221,7 +223,7 @@ export function VectorTransitMap(props: VectorProps) {
       for (const vehicle of candidates) {
         const selected = vehicle.id === selectedVehicleId
         if (zoom < 14.5 || (!selected && (zoom < 17 || !bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
-        const front = coordinates(vehicleFront(vehicle))
+        const front = coordinates(vehicleFront(vehicle, vehicle.trail))
         const destination = vehicle.destination ?? 'Destination inconnue'
         // Approximate the height of the roof while keeping the text upright and tappable.
         const pixelsPerMetre = 512 * 2 ** zoom / (40_075_017 * Math.cos(vehicle.lat * Math.PI / 180))
@@ -278,20 +280,33 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     const map = mapRef.current
     if (!props.following || !ready || !map || !selectedVehicleId || !selectedPoint.current) return
-    map.easeTo({ center: coordinates(selectedPoint.current), zoom: Math.max(mode === '3D' ? 17.45 : 15, map.getZoom()),
+    const position = mode === '3D' ? vehicleMapPosition(selectedPoint.current) : selectedPoint.current
+    map.easeTo({ center: coordinates(position), zoom: Math.max(mode === '3D' ? 17.45 : 15, map.getZoom()),
       offset: focusOffset(map), duration: duration() })
   }, [ready, selectedVehicleId, mode, props.following])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!props.following || !ready || !map || !followedVehicle || pointerOnMap.current || map.isMoving()) return
-    const position = mode === '3D' ? vehicleMapPosition(followedVehicle) : followedVehicle
-    const point = map.project(coordinates(position))
-    const center = map.project(map.getCenter())
-    const [dx, dy] = focusOffset(map)
-    const x = point.x - dx, y = point.y - dy
-    if (Math.hypot(center.x - x, center.y - y) >= .7) map.setCenter(map.unproject([x, y]))
-  }, [ready, followedVehicle, mode, props.following])
+    if (!props.following || !ready || !map || !selectedVehicleId) return
+    let raf = 0
+    let previous = performance.now()
+    function tick(time: number) {
+      raf = requestAnimationFrame(tick)
+      const elapsed = time - previous
+      previous = time
+      const vehicle = selectedPoint.current
+      if (!map || !vehicle || vehicle.id !== selectedVehicleId || pointerOnMap.current || map.isMoving()) return
+      const position = mode === '3D' ? vehicleMapPosition(vehicle) : vehicle
+      const point = map.project(coordinates(position))
+      const center = map.project(map.getCenter())
+      const [dx, dy] = focusOffset(map)
+      const x = point.x - dx - center.x, y = point.y - dy - center.y
+      const fraction = followFraction(Math.hypot(x, y), elapsed)
+      if (fraction) map.setCenter(map.unproject([center.x + x * fraction, center.y + y * fraction]))
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [ready, selectedVehicleId, mode, props.following])
 
   useEffect(() => {
     const map = mapRef.current

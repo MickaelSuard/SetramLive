@@ -8,6 +8,24 @@ const tram = { ...base, id: '2', route: { type: 'Tram', color: '#59b8ec' } }
 
 const bodies = (vehicle, trail) => vehicleGeometry(vehicle, false, trail).filter((feature) => feature.properties.part === 'body')
 
+test('dans une courbe connue la caisse avant et la caisse arrière suivent des axes différents sans historique GPS', () => {
+  const alongRoute = m => m >= 0 ? { lat: 48, lng: .2 + m / 74480, bearing: 90 } : { lat: 48 + m / 111320, lng: .2, bearing: 0 }
+  const [front, , rear] = bodies({ ...tram, bearing: 45, alongRoute }).map(({ geometry }) => ranges(geometry.coordinates))
+  assert.ok(front[0] > front[1] && rear[0] < rear[1])
+})
+
+test('le braquage modifie les pneus avant sans déplacer l’essieu arrière', () => {
+  const tyres = vehicle => vehicleGeometry(vehicle).filter(f => f.properties.part === 'wheels')
+  const straight = tyres(bus), turned = tyres({ ...bus, steering: 26 })
+  assert.deepEqual(straight[0], turned[0])
+  assert.notDeepEqual(straight[1], turned[1])
+})
+
+test('le repère sur la roue avance en fonction de la distance parcourue', () => {
+  const spokes = vehicle => vehicleGeometry(vehicle).filter(f => f.properties.part === 'wheelDetail')
+  assert.notDeepEqual(spokes({ ...bus, wheelPhase: 0 }), spokes({ ...bus, wheelPhase: 1 }))
+})
+
 test('deux trams sur le même axe en sens opposés ont des carrosseries latéralement disjointes', () => {
   const longitudes = vehicle => bodies(vehicle).flatMap(f => f.geometry.coordinates[0].map(([lng]) => lng))
   const north = longitudes(tram), south = longitudes({ ...tram, bearing: 180 })

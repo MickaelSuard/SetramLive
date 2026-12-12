@@ -30,6 +30,14 @@ test('la position affichée ne dépasse jamais le dernier relevé', () => {
   assert.deepEqual(motion.interpolateVehicle?.(from, to, -1), from)
 })
 
+test('le cap traverse un virage progressivement au lieu de sauter au sommet', () => {
+  const start = { lat: 48, lng: .2, bearing: 0 }
+  const end = { lat: 48.0002, lng: .2003, bearing: 90 }
+  const path = motion.pathBetweenVehiclePoints([start, { lat: end.lat, lng: start.lng }, end], start, end)
+  const before = path(.49).bearing, after = path(.51).bearing
+  assert.ok(before > 10 && after < 80 && after > before && after - before < 20, `${before} → ${after}`)
+})
+
 test('une position à quai ne change pas si les coordonnées restent identiques', () => {
   assert.deepEqual(motion.interpolateVehicle?.(from, from, .5), from)
 })

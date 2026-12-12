@@ -22,7 +22,7 @@ type ShapePoint = LatLng & {
 
 const REQUIRED_FILES = new Set(['stops.txt', 'routes.txt', 'trips.txt', 'shapes.txt', 'stop_times.txt', 'calendar.txt'])
 const OPTIONAL_FILES = new Set(['calendar_dates.txt'])
-const MAX_POINTS_PER_SHAPE = 120
+
 
 export async function loadStaticNetwork(): Promise<StaticNetwork> {
   const response = await fetch(STATIC_GTFS_URL)
@@ -365,35 +365,17 @@ function parseShapes(csv: string, shapeRouteIds: Map<string, string>): Shape[] {
 
   return Array.from(grouped.entries())
     .map(([id, points]) => {
-      const sampledPoints = sampleShape(points)
+      // These points also guide vehicles: uniform downsampling can erase the entire arc of a turn.
+      const sortedPoints = points.sort((a, b) => a.sequence - b.sequence).map(({ lat, lng }) => ({ lat, lng }))
 
       return {
         id,
         routeId: shapeRouteIds.get(id) ?? '',
-        points: sampledPoints,
-        bounds: getBounds(sampledPoints),
+        points: sortedPoints,
+        bounds: getBounds(sortedPoints),
       }
     })
     .filter((shape) => shape.routeId && shape.points.length > 1)
-}
-
-function sampleShape(points: ShapePoint[]): LatLng[] {
-  const sorted = points.sort((a, b) => a.sequence - b.sequence)
-  const stride = Math.max(1, Math.ceil(sorted.length / MAX_POINTS_PER_SHAPE))
-  const sampled = sorted
-    .filter((_, index) => index % stride === 0)
-    .map(({ lat, lng }) => ({ lat, lng }))
-  const last = sorted.at(-1)
-
-  if (last) {
-    const sampledLast = sampled.at(-1)
-
-    if (!sampledLast || sampledLast.lat !== last.lat || sampledLast.lng !== last.lng) {
-      sampled.push({ lat: last.lat, lng: last.lng })
-    }
-  }
-
-  return sampled
 }
 
 function normalizeColor(value: string | undefined, fallback: string) {

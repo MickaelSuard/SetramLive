@@ -1,7 +1,8 @@
 import type { Feature, Polygon } from 'geojson'
 import type { Vehicle } from '../types/transit'
+import type { VehiclePosition } from './vehicle'
 
-type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'trim' | 'direction' | 'display' | 'door' | 'doorway' | 'step'
+type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'wheelDetail' | 'trim' | 'direction' | 'display' | 'door' | 'doorway' | 'step'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
 const METRES_PER_DEGREE = 111_320
 // Rendering only: enlarge the models and give trams directional tracks without altering feed coordinates.
@@ -16,6 +17,7 @@ const COUPLING = 9.7
 const TRAM_LENGTH = 9.1
 const BUS_LENGTH = 12
 type Pose = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
+type RenderVehicle = Vehicle & Pick<VehiclePosition, 'alongRoute'> & { steering?: number; wheelPhase?: number }
 
 function shift(pose: Pose, along: number, across = 0): Pose {
   const angle = (pose.bearing ?? 0) * Math.PI / 180
@@ -29,8 +31,8 @@ export function vehicleMapPosition(vehicle: Vehicle) {
     ? shift(vehicle, 0, TRAM_LANE_METRES / SYMBOL_SCALE) : vehicle
 }
 
-export function vehicleFront(vehicle: Vehicle) {
-  return shift(vehicleMapPosition(vehicle), vehicleKind(vehicle) === 'tram' ? COUPLING + TRAM_LENGTH / 2 : BUS_LENGTH / 2)
+export function vehicleFront(vehicle: RenderVehicle, trail: readonly Pose[] = []) {
+  return vehicleKind(vehicle) === 'tram' ? shift(tramSections(vehicle, trail).sections[0], TRAM_LENGTH / 2) : shift(vehicle, BUS_LENGTH / 2)
 }
 
 export function vehicleIsBoarding(vehicle: Pick<Vehicle, 'dwelling' | 'signalLost'>) {
@@ -39,10 +41,10 @@ export function vehicleIsBoarding(vehicle: Pick<Vehicle, 'dwelling' | 'signalLos
 
 function doorAlong(tram: boolean) { return tram ? 1.65 : 3.2 }
 
-export function vehicleBoardingPoints(vehicle: Vehicle, is3D: boolean) {
+export function vehicleBoardingPoints(vehicle: RenderVehicle, is3D: boolean, trail: readonly Pose[] = []) {
   const tram = vehicleKind(vehicle) === 'tram'
-  const center = is3D ? vehicleMapPosition(vehicle) : vehicle
-  const along = is3D ? doorAlong(tram) + (tram ? COUPLING : 0) : 0
+  const center = is3D && tram ? tramSections(vehicle, trail).sections[0] : vehicle
+  const along = is3D ? doorAlong(tram) : 0
   return { door: shift(center, along, is3D ? 1.4 : 0), pavement: shift(center, along, 7) }
 }
 
@@ -66,27 +68,49 @@ function trailingBearing(vehicle: Pose, trail: readonly Pose[], distance: number
   return heading
 }
 
-export function vehicleGeometry(vehicle: Vehicle, selected = false, trail: readonly Pose[] = []): Feature<Polygon, ModelProperties>[] {
+function tramSections(vehicle: RenderVehicle, trail: readonly Pose[]) {
+  const anchor = vehicleMapPosition(vehicle)
+  const half = COUPLING / 2
+  const sample = vehicle.alongRoute
+  if (sample) {
+    const angleAt = (offset: number, fallback: number) => {
+      const a = sample((offset - half) * SYMBOL_SCALE), b = sample((offset + half) * SYMBOL_SCALE)
+      const east = (b.lng - a.lng) * Math.cos(vehicle.lat * Math.PI / 180), north = b.lat - a.lat
+      return Math.hypot(east, north) < 1 / METRES_PER_DEGREE ? fallback : (Math.atan2(east, north) * 180 / Math.PI + 360) % 360
+    }
+    const middleHeading = angleAt(0, anchor.bearing ?? 0)
+    const middle = { ...anchor, bearing: middleHeading }
+    const limitBend = (bearing: number) => (middleHeading + Math.max(-65, Math.min(65, turnDelta(middleHeading, bearing))) + 360) % 360
+    const frontBearing = limitBend(angleAt(COUPLING, middleHeading))
+    const rearBearing = limitBend(angleAt(-COUPLING, middleHeading))
+    const frontJoint = shift(middle, half), rearJoint = shift(middle, -half)
+    return { sections: [shift({ ...frontJoint, bearing: frontBearing }, half), middle, shift({ ...rearJoint, bearing: rearBearing }, -half)],
+      hinges: [{ ...frontJoint, bearing: middleHeading + turnDelta(middleHeading, frontBearing) / 2 },
+        { ...rearJoint, bearing: middleHeading + turnDelta(middleHeading, rearBearing) / 2 }] }
+  }
+  const sections = [shift(anchor, COUPLING)]
+  const hinges: Pose[] = []
+  for (let i = 1; i < 3; i++) {
+    const previous = sections[i - 1]
+    const prevHeading = previous.bearing ?? 0
+    const desired = trailingBearing(vehicle, trail, COUPLING * SYMBOL_SCALE * i)
+    const delta = Math.max(-55, Math.min(55, turnDelta(prevHeading, desired)))
+    const joint = shift(previous, -half)
+    hinges.push({ ...joint, bearing: (prevHeading + delta / 2 + 360) % 360 })
+    sections.push(shift({ ...joint, bearing: (prevHeading + delta + 360) % 360 }, -half))
+  }
+  return { sections, hinges }
+}
+
+export function vehicleGeometry(vehicle: RenderVehicle, selected = false, trail: readonly Pose[] = []): Feature<Polygon, ModelProperties>[] {
   const { lat, lng } = vehicle
   if (!Number.isFinite(lat) || Math.abs(lat) >= 85 || !Number.isFinite(lng) || Math.abs(lng) > 180) return []
   const kind = vehicleKind(vehicle)
   const tram = kind === 'tram'
   const color = tram ? '#bc4e29' : '#dc5727'
   const features: Feature<Polygon, ModelProperties>[] = []
-  const front = tram ? shift(vehicleMapPosition(vehicle), COUPLING) : vehicle
-  const sections: Pose[] = [front]
-  const hinges: Pose[] = []
-  if (tram) {
-    for (let i = 1; i < 3; i++) {
-      const previous = sections[i - 1]
-      const prevHeading = previous.bearing ?? 0
-      const desired = trailingBearing(vehicle, trail, COUPLING * SYMBOL_SCALE * i)
-      const delta = Math.max(-55, Math.min(55, turnDelta(prevHeading, desired)))
-      const joint = shift(previous, -COUPLING / 2)
-      hinges.push({ ...joint, bearing: (prevHeading + delta / 2 + 360) % 360 })
-      sections.push(shift({ ...joint, bearing: (prevHeading + delta + 360) % 360 }, -COUPLING / 2))
-    }
-  }
+  const { sections, hinges } = tram ? tramSections(vehicle, trail) : { sections: [vehicle], hinges: [] }
+  const front = sections[0]
   let pose = front
 
   function box(part: ModelPart, y: number, length: number, width: number, base: number, top: number, paint: string, bevel = 0.35, xOffset = 0) {
@@ -156,7 +180,15 @@ export function vehicleGeometry(vehicle: Vehicle, selected = false, trail: reado
   } else {
     box('roof', -1.05, 2.65, 1.25, 3.34, 3.56, '#e5dccd', 0.2)
     for (const side of [-1, 1]) {
-      for (const y of [-3.65, 3.65]) box('wheels', y, 0.98, 0.29, 0.03, 0.89, '#222b29', 0.10, side * 1.19)
+      for (const y of [-3.65, 3.65]) {
+        pose = shift(front, y, side * 1.19)
+        pose.bearing = (pose.bearing ?? 0) + (y > 0 ? (vehicle.steering ?? 0) : 0)
+        box('wheels', 0, .98, .36, .03, .89, '#222b29', .10)
+        box('wheelDetail', 0, .10, .055, .39, .53, '#b8bec0', .02, side * .184)
+        const phase = vehicle.wheelPhase ?? 0
+        const height = .46 + .25 * Math.sin(phase)
+        box('wheelDetail', .30 * Math.cos(phase), .14, .06, height - .058, height + .058, '#c2c8ca', .02, side * .183)
+      }
     }
   }
   pose = front

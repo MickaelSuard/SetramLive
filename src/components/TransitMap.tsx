@@ -7,6 +7,7 @@ import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
 import { BOARDING_DETAIL_ZOOM } from './boardingMarkup'
+import { followFraction } from '../utils/cameraFollow'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
@@ -291,7 +292,8 @@ function MapViewportController({
 }) {
   const map = useMap()
   const initialFitDone = useRef(false)
-  const previousVehicleId = useRef<string | null>(null)
+  const followedPoint = useRef(selectedVehicle)
+  useEffect(() => { followedPoint.current = selectedVehicle }, [selectedVehicle])
   useEffect(() => { map.on('dragstart', onPauseFollow); return () => { map.off('dragstart', onPauseFollow) } }, [map, onPauseFollow])
   const previousRouteId = useRef<string | null>(null)
 
@@ -305,16 +307,30 @@ function MapViewportController({
   }, [map, vehicles])
 
   useEffect(() => {
-    const changed = selectedVehicleId !== previousVehicleId.current
-    previousVehicleId.current = following ? selectedVehicleId : null
-    if (!following || !selectedVehicle) return
-    const center: [number, number] = [selectedVehicle.lat, selectedVehicle.lng]
-    if (changed) map.setView(center, Math.max(15, map.getZoom()), { animate: false })
-    else {
-      const current = map.getCenter()
-      if (map.latLngToContainerPoint(center).distanceTo(map.latLngToContainerPoint(current)) >= .7) map.panTo(center, { animate: false })
+    if (!following || !selectedVehicleId) return
+    let focused = false
+    let raf = 0
+    let previous = performance.now()
+    function tick(time: number) {
+      raf = requestAnimationFrame(tick)
+      const elapsed = time - previous
+      previous = time
+      const target = followedPoint.current
+      if (!target || target.id !== selectedVehicleId) return
+      if (!focused) {
+        focused = true
+        map.setView([target.lat, target.lng], Math.max(15, map.getZoom()), { animate: false })
+        return
+      }
+      const current = map.project(map.getCenter())
+      const delta = map.project([target.lat, target.lng]).subtract(current)
+      // Leaflet rounds panning to whole pixels.
+      const fraction = followFraction(Math.hypot(delta.x, delta.y), elapsed, 1)
+      if (fraction) map.panTo(map.unproject(current.add(delta.multiplyBy(fraction))), { animate: false })
     }
-  }, [map, selectedVehicle, selectedVehicleId, following])
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [map, selectedVehicleId, following])
 
   useEffect(() => {
     if (selectedRouteId === previousRouteId.current) {

@@ -6,7 +6,8 @@ import type { VehiclePosition } from '../utils/vehicle'
 
 type PlaybackPath = (progress: number) => VehiclePosition
 type Track = { from: VehiclePosition; to: Vehicle; target: VehiclePosition; start: number; duration: number; correction?: VehiclePosition; path?: PlaybackPath; tail?: PlaybackPath; shapeId?: string }
-type AnimatedVehicle = Vehicle & { trail?: readonly VehiclePosition[] }
+type AnimatedVehicle = Vehicle & VehiclePosition & { trail?: readonly VehiclePosition[]; steering?: number; wheelPhase?: number }
+type WheelState = { position: VehiclePosition; tripId?: string; phase: number; steering: number }
 const PLAYBACK_MS = REALTIME_REFRESH_MS
 const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz.
 
@@ -26,6 +27,7 @@ function positionAt(track: Track, time: number) {
 export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
   const tracks = useRef(new Map<string, Track>())
   const trails = useRef(new Map<string, VehiclePosition[]>())
+  const wheels = useRef(new Map<string, WheelState>())
   const [frame, setFrame] = useState<AnimatedVehicle[]>(vehicles)
   const shapes = useMemo(() => new Map(network?.shapes.map(shape => [shape.id, shape.points])), [network])
 
@@ -36,6 +38,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     const nowUtc = Date.now()
     const next = new Map(vehicles.map(vehicle => {
       const old = prior.get(vehicle.id)
+      if (old && old.to.tripId !== vehicle.tripId) trails.current.delete(vehicle.id)
       const shapeId = vehicle.tripId ? network?.tripShapeIds[vehicle.tripId] : undefined
       const shape = shapeId ? shapes.get(shapeId) : undefined
       if (old && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status && old.to.signalLost === vehicle.signalLost
@@ -55,6 +58,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     }))
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
+    for (const id of wheels.current.keys()) if (!next.has(id)) wheels.current.delete(id)
     const trackList = Array.from(next.values())
     let raf = 0
     let last = -Infinity
@@ -64,7 +68,20 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
         last = time
         const positions = trackList.map(track => ({ ...track.to, ...positionAt(track, time) }))
         setFrame(traceTrams ? positions.map(vehicle => {
-          if (vehicle.route?.type !== 'Tram') return vehicle
+          if (vehicle.route?.type !== 'Tram') {
+            const prior = wheels.current.get(vehicle.id)
+            const old = prior?.tripId === vehicle.tripId ? prior : undefined
+            const before = old?.position ?? vehicle
+            const metres = Math.hypot(vehicle.lat - before.lat, (vehicle.lng - before.lng) * Math.cos(vehicle.lat * Math.PI / 180)) * 111_320
+            const moving = metres > .01 && metres < 40 && !vehicle.dwelling && !vehicle.signalLost
+            const back = vehicle.alongRoute?.(-5).bearing ?? before.bearing ?? vehicle.bearing ?? 0
+            const ahead = vehicle.alongRoute?.(5).bearing ?? vehicle.bearing ?? back
+            const turn = ((ahead - back + 540) % 360) - 180
+            const steering = (old?.steering ?? 0) * .55 + (moving ? Math.max(-34, Math.min(34, 1.15 * turn)) : 0) * .45
+            const phase = ((old?.phase ?? 0) + (moving ? metres / (1.75 * .46) : 0)) % (2 * Math.PI)
+            wheels.current.set(vehicle.id, { position: vehicle, tripId: vehicle.tripId, phase, steering })
+            return { ...vehicle, steering, wheelPhase: phase }
+          }
           let trail = trails.current.get(vehicle.id) ?? []
           const latest = trail.at(-1)
           if (latest) {

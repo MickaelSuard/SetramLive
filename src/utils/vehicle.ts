@@ -37,7 +37,7 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   return { entries, vehicles, feedTimestamp: newer && !feedFailed ? stamp ?? lastFeed : lastFeed }
 }
 
-export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
+export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'> & { alongRoute?: (metres: number) => VehiclePosition }
 
 const routeCache = new WeakMap<readonly LatLng[], { segments: Segment[]; total: number; scale: number }>()
 type Segment = { a: LatLng; north: number; east: number; length: number; start: number; bearing: number }
@@ -99,13 +99,25 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
   const direct = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)
   if (!start || !end || end.offset <= start.offset || end.offset - start.offset > Math.min(600, direct * 2.5 + 20)) return undefined
   const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
+  const sample = (offset: number, displacement = 0) => routePosition(route, Math.max(0, Math.min(route.total, offset + displacement)))
+  const heading = (offset: number) => {
+    const a = sample(offset, -8), b = sample(offset, 8)
+    return (Math.atan2((b.lng - a.lng) * route.scale, (b.lat - a.lat) * 111_320) * 180 / Math.PI + 360) % 360
+  }
+  const diff = (from: number, to: number) => ((to - from + 540) % 360) - 180
+  const startHeading = heading(start.offset), endHeading = heading(end.offset)
   return (t: number) => {
-    if (t <= 0) return from
-    if (t >= 1) return to
-    const point = routePosition(route, start.offset + t * (end.offset - start.offset))
+    t = Math.max(0, Math.min(1, t))
+    const offset = start.offset + t * (end.offset - start.offset)
+    const point = sample(offset)
     const enter = Math.max(0, 1 - t * 5), exit = Math.max(0, 1 - (1 - t) * 5)
     return { ...point, lat: point.lat + (from.lat - first.lat) * enter + (to.lat - last.lat) * exit,
-      lng: point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit }
+      lng: point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit,
+      bearing: (heading(offset) + diff(startHeading, from.bearing ?? startHeading) * enter + diff(endHeading, to.bearing ?? endHeading) * exit + 360) % 360,
+      alongRoute: (metres: number) => {
+        const distance = Math.max(0, Math.min(route.total, offset + metres))
+        return { ...sample(distance), bearing: heading(distance) }
+      } }
   }
 }
 
