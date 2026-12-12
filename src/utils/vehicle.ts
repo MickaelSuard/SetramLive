@@ -39,6 +39,14 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
 
 export type VehiclePosition = Pick<Vehicle, 'lat' | 'lng' | 'bearing'> & { alongRoute?: (metres: number) => VehiclePosition }
 
+export function tramFallbackBearing(from: VehiclePosition, to: VehiclePosition, current = from.bearing) {
+  const north = (to.lat - from.lat) * 111_320
+  const east = (to.lng - from.lng) * Math.cos(to.lat * Math.PI / 180) * 111_320
+  const distance = Math.hypot(north, east)
+  if (distance < 7 || distance > 240) return current ?? to.bearing
+  return (Math.atan2(east, north) * 180 / Math.PI + 360) % 360
+}
+
 const routeCache = new WeakMap<readonly LatLng[], { segments: Segment[]; total: number; scale: number }>()
 type Segment = { a: LatLng; north: number; east: number; length: number; start: number; bearing: number }
 function indexRoute(points: readonly LatLng[]) {
@@ -60,11 +68,11 @@ function indexRoute(points: readonly LatLng[]) {
   return route
 }
 
-function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition) {
+function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition, useGpsBearing = true) {
   let best: { distance: number; offset: number } | undefined
   let alternative: typeof best
   for (const segment of route.segments) {
-    if (position.bearing !== undefined && Math.cos((position.bearing - segment.bearing) * Math.PI / 180) < .25) continue
+    if (useGpsBearing && position.bearing !== undefined && Math.cos((position.bearing - segment.bearing) * Math.PI / 180) < .25) continue
     const x = (position.lng - segment.a.lng) * route.scale, y = (position.lat - segment.a.lat) * 111_320
     if (Math.abs(x) > segment.length + 20 || Math.abs(y) > segment.length + 20) continue
     const t = Math.max(0, Math.min(1, (x * segment.east + y * segment.north) / segment.length ** 2))
@@ -93,11 +101,21 @@ function routePosition(route: ReturnType<typeof indexRoute>, offset: number): Ve
   return { lat: segment.a.lat + t * segment.north / 111_320, lng: segment.a.lng + t * segment.east / route.scale, bearing: segment.bearing }
 }
 
-export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition) {
+export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition, { rail = false } = {}) {
   const route = indexRoute(points)
-  const start = projectToRoute(route, from), end = projectToRoute(route, to)
   const direct = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)
-  if (!start || !end || end.offset <= start.offset || end.offset - start.offset > Math.min(600, direct * 2.5 + 20)) return undefined
+  type Match = ReturnType<typeof projectToRoute>
+  const forward = (a: Match, b: Match) => a && b && (rail ? b.offset >= a.offset : b.offset > a.offset) && b.offset - a.offset <= Math.min(600, direct * 2.5 + 20)
+  let start = projectToRoute(route, from, !rail), end = projectToRoute(route, to, !rail)
+  let ignoreGpsBearing = rail
+  if (!rail && !forward(start, end)) {
+    // Drop a noisy heading only when both samples are close to one unambiguous forward path.
+    const a = projectToRoute(route, from, false), b = projectToRoute(route, to, false)
+    if (a && b && a.distance <= 12 && b.distance <= 12 && forward(a, b)) {
+      start = a; end = b; ignoreGpsBearing = true
+    }
+  }
+  if (!start || !end || !forward(start, end)) return undefined
   const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
   const sample = (offset: number, displacement = 0) => routePosition(route, Math.max(0, Math.min(route.total, offset + displacement)))
   const heading = (offset: number) => {
@@ -111,9 +129,10 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
     const offset = start.offset + t * (end.offset - start.offset)
     const point = sample(offset)
     const enter = Math.max(0, 1 - t * 5), exit = Math.max(0, 1 - (1 - t) * 5)
-    return { ...point, lat: point.lat + (from.lat - first.lat) * enter + (to.lat - last.lat) * exit,
-      lng: point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit,
-      bearing: (heading(offset) + diff(startHeading, from.bearing ?? startHeading) * enter + diff(endHeading, to.bearing ?? endHeading) * exit + 360) % 360,
+    const stationary = rail && end.offset === start.offset
+    return { ...point, lat: stationary ? from.lat + (to.lat - from.lat) * t : point.lat + (from.lat - first.lat) * enter + (to.lat - last.lat) * exit,
+      lng: stationary ? from.lng + (to.lng - from.lng) * t : point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit,
+      bearing: ignoreGpsBearing ? heading(offset) : (heading(offset) + diff(startHeading, from.bearing ?? startHeading) * enter + diff(endHeading, to.bearing ?? endHeading) * exit + 360) % 360,
       alongRoute: (metres: number) => {
         const distance = Math.max(0, Math.min(route.total, offset + metres))
         return { ...sample(distance), bearing: heading(distance) }
@@ -129,27 +148,37 @@ export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' 
 
 export const FIRST_PLAYBACK_MS = 12_000
 
-export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 'speed' | 'timestamp' | 'status' | 'signalLost'>,
-  now: number, elapsed: number, shape?: readonly LatLng[]): VehiclePosition {
+export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 'speed' | 'timestamp' | 'status' | 'signalLost' | 'dwelling' | 'stopStatus'>,
+  now: number, elapsed: number, shape?: readonly LatLng[], rail = false): VehiclePosition {
   const { lat, lng, bearing, speed, timestamp, status } = vehicle
   const origin = { lat, lng, bearing }
   const age = timestamp === undefined ? Infinity : now - timestamp * 1000
-  if (vehicle.signalLost || age < -2000 || age > 25000 || status !== 'En route' || speed === undefined || !Number.isFinite(speed) || speed <= .5
-    || bearing === undefined || !Number.isFinite(bearing) || Math.abs(lat) >= 85) return origin
+  const conflictingStop = Boolean(shape && vehicle.stopStatus === 'stopped' && (speed ?? 0) >= 8)
+  if (rail && !shape) return origin
+  if (vehicle.signalLost || vehicle.dwelling || age < -2000 || age > 25000 || (!rail && status !== 'En route' && !conflictingStop) || speed === undefined || !Number.isFinite(speed) || speed <= (rail ? 3 : .5)
+    || ((!rail || !shape) && (bearing === undefined || !Number.isFinite(bearing))) || Math.abs(lat) >= 85) return origin
   // Use the same km/h convention as the vehicle card for this feed.
-  const metres = Math.min(8, speed / 3.6) * Math.max(0, Math.min(elapsed, FIRST_PLAYBACK_MS)) / 1000
+  const metres = Math.min(rail || conflictingStop ? 35 : Infinity, Math.min(8, speed / 3.6) * Math.max(0, Math.min(elapsed, FIRST_PLAYBACK_MS)) / 1000)
   if (shape && metres > 0) {
     const route = indexRoute(shape)
-    const start = projectToRoute(route, origin)
+    const start = projectToRoute(route, origin, !rail)
     return start ? routePosition(route, Math.min(route.total, start.offset + metres)) : origin
   }
-  const angle = bearing * Math.PI / 180
+  const angle = (bearing ?? 0) * Math.PI / 180
   return { lat: lat + metres * Math.cos(angle) / 111_320,
     lng: lng + metres * Math.sin(angle) / (111_320 * Math.cos(lat * Math.PI / 180)), bearing }
 }
 
-export function vehicleMotionCorrection(drawn: VehiclePosition, vehicle: Vehicle, now: number, elapsed: number, shape?: readonly LatLng[]): VehiclePosition {
-  const predicted = predictFirstPosition(vehicle, now, elapsed, shape)
+export function vehicleMotionCorrection(drawn: VehiclePosition, vehicle: Vehicle, now: number, elapsed: number, shape?: readonly LatLng[], rail = false): VehiclePosition {
+  const predicted = predictFirstPosition(vehicle, now, elapsed, shape, rail)
+  if (rail) {
+    if (shape && drawn.alongRoute && (predicted.lng !== vehicle.lng || predicted.lat !== vehicle.lat)) {
+      const route = indexRoute(shape)
+      const current = projectToRoute(route, drawn, false), next = projectToRoute(route, predicted, false)
+      if (current && next && current.offset > next.offset && current.offset - next.offset < 50) return drawn
+    }
+    return predicted
+  }
   if ((predicted.lng === vehicle.lng && predicted.lat === vehicle.lat) || vehicle.bearing === undefined || drawn.bearing === undefined) return predicted
   const angle = vehicle.bearing * Math.PI / 180
   const north = (predicted.lat - drawn.lat) * 111_320

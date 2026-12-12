@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, vehicleMotionCorrection } from '../utils/vehicle'
+import { FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 
 type PlaybackPath = (progress: number) => VehiclePosition
@@ -41,20 +41,24 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
       if (old && old.to.tripId !== vehicle.tripId) trails.current.delete(vehicle.id)
       const shapeId = vehicle.tripId ? network?.tripShapeIds[vehicle.tripId] : undefined
       const shape = shapeId ? shapes.get(shapeId) : undefined
+      const rail = vehicle.route?.type === 'Tram'
+      const moving = (point: Vehicle) => (point.speed ?? 0) > (rail ? 3 : .5)
       if (old && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status && old.to.signalLost === vehicle.signalLost
-        && old.shapeId === shapeId && old.to.tripId === vehicle.tripId && ((vehicle.speed ?? 0) > .5) === ((old.to.speed ?? 0) > .5)) {
+        && old.shapeId === shapeId && old.to.tripId === vehicle.tripId && moving(vehicle) === moving(old.to) && old.to.route?.type === vehicle.route?.type) {
         return [vehicle.id, { ...old, to: vehicle }]
       }
-      const predicted = predictFirstPosition(vehicle, nowUtc, FIRST_PLAYBACK_MS, shape)
+      const predicted = !shape && vehicle.tripId ? vehicle : predictFirstPosition(vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail)
       const moves = predicted.lat !== vehicle.lat || predicted.lng !== vehicle.lng
       const continuing = old && old.to.tripId === vehicle.tripId
       const from = continuing ? positionAt(old, now) : vehicle
-      const target = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS, shape) : predicted
-      const correction = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS, shape) : undefined
-      return [vehicle.id, { from, to: vehicle, target, start: now, shapeId,
+      const target = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail) : predicted
+      const correction = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS, shape, rail) : undefined
+      const path = shape && pathBetweenVehiclePoints(shape, from, correction ?? target, { rail })
+      const bearing = rail && !path && continuing ? tramFallbackBearing(old.to, vehicle, from.bearing) : undefined
+      return [vehicle.id, { from, to: vehicle, target: bearing === undefined ? target : { ...target, bearing }, start: now, shapeId,
         duration: moves ? FIRST_PLAYBACK_MS : old ? PLAYBACK_MS : 0,
-        correction, path: shape && pathBetweenVehiclePoints(shape, from, correction ?? target),
-        tail: shape && correction && pathBetweenVehiclePoints(shape, correction, target) }]
+        correction: correction && bearing !== undefined ? { ...correction, bearing } : correction, path,
+        tail: shape && correction && pathBetweenVehiclePoints(shape, correction, target, { rail }) }]
     }))
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
