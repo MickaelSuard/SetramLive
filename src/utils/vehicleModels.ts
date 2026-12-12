@@ -5,9 +5,8 @@ import type { VehiclePosition } from './vehicle'
 type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'wheelDetail' | 'trim' | 'direction' | 'display' | 'door' | 'doorway' | 'step'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
 const METRES_PER_DEGREE = 111_320
-// Rendering only: enlarge the models and give trams directional tracks without altering feed coordinates.
+// Rendering only: enlarge the models without altering their anchor coordinates.
 const SYMBOL_SCALE = 1.75
-const TRAM_LANE_METRES = 2.6
 
 export function vehicleKind(vehicle: Vehicle): 'bus' | 'tram' {
   return vehicle.route?.type === 'Tram' ? 'tram' : 'bus'
@@ -17,7 +16,9 @@ const COUPLING = 9.7
 const TRAM_LENGTH = 9.1
 const BUS_LENGTH = 12
 type Pose = Pick<Vehicle, 'lat' | 'lng' | 'bearing'>
-type RenderVehicle = Vehicle & Pick<VehiclePosition, 'alongRoute'> & { steering?: number; wheelPhase?: number }
+type Headings = readonly [number, number, number]
+export type TramPose = { lat: number; lng: number; headings: Headings }
+type RenderVehicle = Vehicle & Pick<VehiclePosition, 'alongRoute'> & { steering?: number; wheelPhase?: number; tramPose?: TramPose }
 
 function shift(pose: Pose, along: number, across = 0): Pose {
   const angle = (pose.bearing ?? 0) * Math.PI / 180
@@ -27,8 +28,7 @@ function shift(pose: Pose, along: number, across = 0): Pose {
 }
 
 export function vehicleMapPosition(vehicle: Vehicle) {
-  return vehicleKind(vehicle) === 'tram' && Number.isFinite(vehicle.bearing)
-    ? shift(vehicle, 0, TRAM_LANE_METRES / SYMBOL_SCALE) : vehicle
+  return vehicle
 }
 
 export function vehicleFront(vehicle: RenderVehicle, trail: readonly Pose[] = []) {
@@ -68,9 +68,9 @@ function trailingBearing(vehicle: Pose, trail: readonly Pose[], distance: number
   return heading
 }
 
-function tramSections(vehicle: RenderVehicle, trail: readonly Pose[]) {
-  const anchor = vehicleMapPosition(vehicle)
+function desiredTramHeadings(vehicle: RenderVehicle, trail: readonly Pose[]): Headings {
   const half = COUPLING / 2
+  const bearing = vehicle.bearing ?? 0
   const sample = vehicle.alongRoute
   if (sample) {
     const angleAt = (offset: number, fallback: number) => {
@@ -78,28 +78,40 @@ function tramSections(vehicle: RenderVehicle, trail: readonly Pose[]) {
       const east = (b.lng - a.lng) * Math.cos(vehicle.lat * Math.PI / 180), north = b.lat - a.lat
       return Math.hypot(east, north) < 1 / METRES_PER_DEGREE ? fallback : (Math.atan2(east, north) * 180 / Math.PI + 360) % 360
     }
-    const middleHeading = angleAt(0, anchor.bearing ?? 0)
-    const middle = { ...anchor, bearing: middleHeading }
-    const limitBend = (bearing: number) => (middleHeading + Math.max(-65, Math.min(65, turnDelta(middleHeading, bearing))) + 360) % 360
-    const frontBearing = limitBend(angleAt(COUPLING, middleHeading))
-    const rearBearing = limitBend(angleAt(-COUPLING, middleHeading))
-    const frontJoint = shift(middle, half), rearJoint = shift(middle, -half)
-    return { sections: [shift({ ...frontJoint, bearing: frontBearing }, half), middle, shift({ ...rearJoint, bearing: rearBearing }, -half)],
-      hinges: [{ ...frontJoint, bearing: middleHeading + turnDelta(middleHeading, frontBearing) / 2 },
-        { ...rearJoint, bearing: middleHeading + turnDelta(middleHeading, rearBearing) / 2 }] }
+    const middle = angleAt(0, bearing)
+    return [angleAt(COUPLING, middle), middle, angleAt(-COUPLING, middle)]
   }
-  const sections = [shift(anchor, COUPLING)]
-  const hinges: Pose[] = []
-  for (let i = 1; i < 3; i++) {
-    const previous = sections[i - 1]
-    const prevHeading = previous.bearing ?? 0
-    const desired = trailingBearing(vehicle, trail, COUPLING * SYMBOL_SCALE * i)
-    const delta = Math.max(-55, Math.min(55, turnDelta(prevHeading, desired)))
-    const joint = shift(previous, -half)
-    hinges.push({ ...joint, bearing: (prevHeading + delta / 2 + 360) % 360 })
-    sections.push(shift({ ...joint, bearing: (prevHeading + delta + 360) % 360 }, -half))
+  return [bearing, trailingBearing(vehicle, trail, COUPLING * SYMBOL_SCALE), trailingBearing(vehicle, trail, 2 * COUPLING * SYMBOL_SCALE)]
+}
+
+const clampTurn = (degrees: number, limit: number) => Math.max(-limit, Math.min(limit, degrees))
+const normalized = (degrees: number) => (degrees + 360) % 360
+
+export function advanceTramPose(vehicle: RenderVehicle, trail: readonly Pose[] = [], previous?: TramPose): TramPose {
+  const { lat, lng } = vehicle
+  const travelled = previous ? Math.hypot(lat - previous.lat, (lng - previous.lng) * Math.cos(lat * Math.PI / 180)) * METRES_PER_DEGREE : 0
+  if (previous && travelled < .025) return previous
+  const [front, middle, rear] = desiredTramHeadings(vehicle, trail)
+  const targetFrontBend = clampTurn(turnDelta(middle, front), 32), targetRearBend = clampTurn(turnDelta(middle, rear), 32)
+  if (!previous) return { lat, lng, headings: [normalized(middle + targetFrontBend), middle, normalized(middle + targetRearBend)] }
+  // Match changes only affect the target; the rendered pose turns as the tram moves.
+  const old = previous.headings
+  const center = normalized(old[1] + clampTurn(turnDelta(old[1], middle), Math.min(1.6 * travelled, 5)))
+  const bend = (outer: number, target: number) => {
+    const current = turnDelta(old[1], outer)
+    return normalized(center + current + clampTurn(target - current, Math.min(1.2 * travelled, 4)))
   }
-  return { sections, hinges }
+  return { lat, lng, headings: [bend(old[0], targetFrontBend), center, bend(old[2], targetRearBend)] }
+}
+
+function tramSections(vehicle: RenderVehicle, trail: readonly Pose[]) {
+  const [frontBearing, middleBearing, rearBearing] = (vehicle.tramPose ?? advanceTramPose(vehicle, trail)).headings
+  const half = COUPLING / 2
+  const middle = { lat: vehicle.lat, lng: vehicle.lng, bearing: middleBearing }
+  const frontJoint = shift(middle, half), rearJoint = shift(middle, -half)
+  return { sections: [shift({ ...frontJoint, bearing: frontBearing }, half), middle, shift({ ...rearJoint, bearing: rearBearing }, -half)],
+    hinges: [{ ...frontJoint, bearing: middleBearing + turnDelta(middleBearing, frontBearing) / 2 },
+      { ...rearJoint, bearing: middleBearing + turnDelta(middleBearing, rearBearing) / 2 }] }
 }
 
 export function vehicleGeometry(vehicle: RenderVehicle, selected = false, trail: readonly Pose[] = []): Feature<Polygon, ModelProperties>[] {

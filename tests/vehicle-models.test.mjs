@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { vehicleGeometry, vehicleKind } from '../src/utils/vehicleModels.ts'
+import * as models from '../src/utils/vehicleModels.ts'
+const { vehicleGeometry, vehicleKind, vehicleMapPosition } = models
 
 const base = { lat: 48, lng: 0.2, id: '1', label: '01', bearing: 0 }
 const bus = { ...base, route: { type: 'Bus', color: '#b34235' } }
@@ -26,10 +27,30 @@ test('le repère sur la roue avance en fonction de la distance parcourue', () =>
   assert.notDeepEqual(spokes({ ...bus, wheelPhase: 0 }), spokes({ ...bus, wheelPhase: 1 }))
 })
 
-test('deux trams sur le même axe en sens opposés ont des carrosseries latéralement disjointes', () => {
+test('le rendu 3D ne décale pas un tram quand son cap change', () => {
+  for (const bearing of [0, 90, 180, 270]) {
+    const pose = vehicleMapPosition({ ...tram, bearing })
+    assert.equal(pose.lat, tram.lat)
+    assert.equal(pose.lng, tram.lng)
+  }
+})
+
+test('deux voies déjà distinctes selon les coordonnées restent distinctes sans décalage artificiel', () => {
   const longitudes = vehicle => bodies(vehicle).flatMap(f => f.geometry.coordinates[0].map(([lng]) => lng))
-  const north = longitudes(tram), south = longitudes({ ...tram, bearing: 180 })
+  const north = longitudes({ ...tram, lng: .20008 }), south = longitudes({ ...tram, bearing: 180 })
   assert.ok(Math.min(...north) > Math.max(...south))
+})
+
+test('la rame ne pivote pas sur place quand le tracé devient disponible', () => {
+  const alongRoute = m => ({ lat: 48, lng: .2 + m / 74480, bearing: 90 })
+  const original = models.advanceTramPose?.(tram)
+  assert.ok(original)
+  const matched = models.advanceTramPose({ ...tram, alongRoute }, [], original)
+  assert.deepEqual(matched.headings, original.headings)
+  const moved = models.advanceTramPose({ ...tram, alongRoute, lng: .20004 }, [], matched)
+  const angle = (a,b) => Math.abs((a-b+540)%360-180)
+  assert.ok(angle(moved.headings[0], matched.headings[0]) > 0)
+  assert.ok(angle(moved.headings[0], matched.headings[0]) < 12)
 })
 
 test('la tête tourne vers l’est avant la dernière caisse, encore orientée au nord', () => {
