@@ -101,6 +101,32 @@ function routePosition(route: ReturnType<typeof indexRoute>, offset: number): Ve
   return { lat: segment.a.lat + t * segment.north / 111_320, lng: segment.a.lng + t * segment.east / route.scale, bearing: segment.bearing }
 }
 
+type BusPosition = VehiclePosition & Pick<Vehicle, 'speed' | 'dwelling' | 'signalLost'>
+
+export function advanceBusPose(point: BusPosition, previous?: VehiclePosition, shape?: readonly LatLng[]): VehiclePosition {
+  const { lat, lng } = point
+  if (!previous) {
+    const route = shape && indexRoute(shape)
+    const projection = route && projectToRoute(route, point, false)
+    const bearing = route && projection && projection.distance <= 12
+      ? routePosition(route, projection.offset).bearing : point.bearing
+    return { lat, lng, bearing }
+  }
+  const east = (lng - previous.lng) * Math.cos(lat * Math.PI / 180) * 111_320
+  const north = (lat - previous.lat) * 111_320
+  const travelled = Math.hypot(east, north)
+  if (point.dwelling || point.signalLost || travelled > 45) return { lat, lng, bearing: previous.bearing }
+  // Accumulate small steps; the state position is only an orientation reference, not a map coordinate.
+  if (travelled < ((point.speed ?? 0) > 3 ? .25 : 2)) return previous
+  const movement = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360
+  const tangent = point.alongRoute?.(0).bearing
+  const turn = (a: number, b: number) => ((b - a + 540) % 360) - 180
+  const target = tangent !== undefined && Math.abs(turn(movement, tangent)) <= 55 ? tangent : movement
+  const old = previous.bearing ?? target
+  const limit = Math.min(7, 4 * travelled)
+  return { lat, lng, bearing: (old + Math.max(-limit, Math.min(limit, turn(old, target))) + 360) % 360 }
+}
+
 export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition, { rail = false } = {}) {
   const route = indexRoute(points)
   const direct = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)

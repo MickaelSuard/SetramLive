@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
+import { advanceBusPose, FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
@@ -30,6 +30,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
   const tracks = useRef(new Map<string, Track>())
   const trails = useRef(new Map<string, VehiclePosition[]>())
   const tramPoses = useRef(new Map<string, TramPose>())
+  const busPoses = useRef(new Map<string, VehiclePosition>())
   const wheels = useRef(new Map<string, WheelState>())
   const [frame, setFrame] = useState<AnimatedVehicle[]>(vehicles)
   const shapes = useMemo(() => new Map(network?.shapes.map(shape => [shape.id, shape.points])), [network])
@@ -66,6 +67,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
     for (const id of tramPoses.current.keys()) if (!next.has(id)) tramPoses.current.delete(id)
+    for (const id of busPoses.current.keys()) if (!next.has(id)) busPoses.current.delete(id)
     for (const id of wheels.current.keys()) if (!next.has(id)) wheels.current.delete(id)
     const trackList = Array.from(next.values())
     let raf = 0
@@ -74,7 +76,13 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
       const done = trackList.every(track => time - track.start >= track.duration)
       if (done || time - last >= FRAME_MS) {
         last = time
-        const positions = trackList.map(track => ({ ...track.to, ...positionAt(track, time) }))
+        const positions = trackList.map(track => {
+          const point = { ...track.to, ...positionAt(track, time) }
+          if (point.route?.type === 'Tram') return point
+          const pose = advanceBusPose(point, busPoses.current.get(point.id), track.shapeId ? shapes.get(track.shapeId) : undefined)
+          busPoses.current.set(point.id, pose)
+          return { ...point, bearing: pose.bearing }
+        })
         setFrame(traceTrams ? positions.map(vehicle => {
           if (vehicle.route?.type !== 'Tram') {
             const prior = wheels.current.get(vehicle.id)
