@@ -166,6 +166,28 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
   }
 }
 
+export function busSyncAdjustment(points: readonly LatLng[], previous: VehiclePosition, received: BusPosition,
+  drawn: VehiclePosition, correction: VehiclePosition, target: VehiclePosition) {
+  const route = indexRoute(points)
+  const match = (point: VehiclePosition) => projectToRoute(route, point, false)
+  const start = match(previous), report = match(received), visible = match(drawn)
+  if (!start || !report || !visible || Math.max(start.distance, report.distance, visible.distance) > 12) return undefined
+  // Only reconcile a short retreat on the same unambiguous branch, not a detour or a true reversal.
+  const lead = visible.offset - report.offset
+  if (lead <= .75 || lead > 70 || report.offset < start.offset - 20 || visible.offset < start.offset - 1) return undefined
+  if (received.dwelling || received.speed === 0 || received.signalLost) {
+    return { target: received, correction: received, reanchor: true }
+  }
+  const clampBackward = (point: VehiclePosition) => {
+    const projected = match(point)
+    return projected && projected.distance <= 12 && projected.offset < visible.offset ? drawn : point
+  }
+  const next = clampBackward(target)
+  const first = clampBackward(correction)
+  if (first === correction && next === target) return undefined
+  return { target: next, correction: first, reanchor: false }
+}
+
 export function guardBusPlayback(points: readonly LatLng[], observedFrom: VehiclePosition, observedTo: VehiclePosition,
   drawn: VehiclePosition, firstTarget: VehiclePosition, finalTarget = firstTarget,
   firstPath?: ReturnType<typeof pathBetweenVehiclePoints>, tailPath?: ReturnType<typeof pathBetweenVehiclePoints>) {

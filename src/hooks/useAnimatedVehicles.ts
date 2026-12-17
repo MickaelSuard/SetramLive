@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { advanceBusPose, FIRST_PLAYBACK_MS, guardBusPlayback, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
+import { advanceBusPose, busSyncAdjustment, FIRST_PLAYBACK_MS, guardBusPlayback, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
@@ -55,8 +55,19 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
       const moves = predicted.lat !== vehicle.lat || predicted.lng !== vehicle.lng
       const continuing = old && old.to.tripId === vehicle.tripId
       const from = continuing ? positionAt(old, now) : vehicle
-      const target = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail) : predicted
-      const correction = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS, shape, rail) : undefined
+      let target = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail) : predicted
+      let correction = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS, shape, rail) : undefined
+      if (!rail && shape && continuing) {
+        const sync = busSyncAdjustment(shape, old.to, vehicle, from, correction ?? target, target)
+        if (sync?.reanchor) {
+          const pose = busPoses.current.get(vehicle.id)
+          if (pose) busPoses.current.set(vehicle.id, { lat: vehicle.lat, lng: vehicle.lng, bearing: pose.bearing })
+          const wheel = wheels.current.get(vehicle.id)
+          if (wheel) wheels.current.set(vehicle.id, { ...wheel, position: vehicle })
+          return [vehicle.id, { from, to: vehicle, target: vehicle, start: now, shapeId, duration: 0 }]
+        }
+        if (sync) { target = sync.target; if (correction) correction = sync.correction }
+      }
       const path = shape && pathBetweenVehiclePoints(shape, from, correction ?? target, { rail })
       const tail = shape && correction && pathBetweenVehiclePoints(shape, correction, target, { rail })
       if (!rail && shape && continuing && (!path || (correction && !tail))) {
