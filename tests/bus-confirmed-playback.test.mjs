@@ -3,7 +3,26 @@ import assert from 'node:assert/strict'
 import * as motion from '../src/utils/vehicle.ts'
 
 const pt=(m,timestamp,bearing=0)=>({lat:48+m/111320,lng:.2,timestamp,bearing})
-const route=[pt(0),pt(300)]
+const route=[pt(0),pt(900)]
+
+test('un écart de 700 m ne se transforme pas en trajet à 315 km/h',()=>{
+ const previous=pt(0,100), next=pt(700,110)
+ const plan=motion.confirmedBusPlayback(previous,next,previous,route)
+ assert.ok(plan.duration >= 42000, `durée : ${plan.duration} ms`)
+ assert.equal(plan.target,next)
+})
+
+test('une branche ambiguë ne téléporte pas le bus au nouveau relevé',()=>{
+ const u=[pt(0),{...pt(0),lng:.202},{...pt(45),lng:.202},pt(45)]
+ const plan=motion.confirmedBusPlayback(pt(0,100),pt(45,115),pt(0,100),u)
+ assert.equal(plan.ignored,true)
+})
+
+test('une frame retardée ne fait pas rattraper tout le temps perdu en un seul pas',()=>{
+ const elapsed=motion.advanceBusClock?.(1000,600)
+ assert.ok(elapsed>1000&&elapsed<=1100)
+ assert.equal(motion.advanceBusClock(1000,50),1050)
+})
 
 test('la première position d’un bus en mouvement reste le point GPS mesuré',()=>{
  const report={...pt(18,100),speed:29,status:'En route'}

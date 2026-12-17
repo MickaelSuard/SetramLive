@@ -191,6 +191,10 @@ export function guardBusPlayback(points: readonly LatLng[], observedFrom: Vehicl
 
 type BusFix = BusPosition & Pick<Vehicle, 'timestamp'>
 
+export function advanceBusClock(clock: number, elapsed: number) {
+  return clock + Math.max(0, Math.min(100, elapsed))
+}
+
 export function confirmedBusPlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
   shape?: readonly LatLng[]) {
   if (!previous) return { target: received, duration: 0 }
@@ -208,9 +212,20 @@ export function confirmedBusPlayback(previous: BusFix | undefined, received: Bus
     }
   }
   if (drawn.lat === received.lat && drawn.lng === received.lng) return { target: received, duration: 0 }
-  const duration = Math.min(8000, Math.max(1000, (timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5) * 750))
   const path = shape && pathBetweenVehiclePoints(shape, drawn, received)
-  if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: received, duration: 0 }
+  if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: previous, duration: 0, ignored: true }
+  // Time the displayed distance, not just the packet interval. Never rush to catch up with the feed.
+  const cadence = timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5
+  const pointAt = path ?? ((t: number) => interpolateVehicle(drawn, received, t))
+  let maxStep = 0
+  let last = drawn
+  for (let i = 1; i <= 24; i++) {
+    const point = pointAt(i / 24)
+    maxStep = Math.max(maxStep, Math.hypot((point.lat - last.lat) * 111_320,
+      (point.lng - last.lng) * Math.cos(point.lat * Math.PI / 180) * 111_320))
+    last = point
+  }
+  const duration = Math.max(1000, Math.min(15_000, cadence * 950), maxStep * 24 * 60)
   return { target: received, path, duration }
 }
 

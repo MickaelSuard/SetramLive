@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { advanceBusPose, confirmedBusPlayback, FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
+import { advanceBusClock, advanceBusPose, confirmedBusPlayback, FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
@@ -31,6 +31,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
   const trails = useRef(new Map<string, VehiclePosition[]>())
   const tramPoses = useRef(new Map<string, TramPose>())
   const busPoses = useRef(new Map<string, VehiclePosition>())
+  const busClock = useRef(0)
   const wheels = useRef(new Map<string, WheelState>())
   const [frame, setFrame] = useState<AnimatedVehicle[]>(vehicles)
   const shapes = useMemo(() => new Map(network?.shapes.map(shape => [shape.id, shape.points])), [network])
@@ -52,7 +53,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
         return [vehicle.id, { ...old, to: vehicle }]
       }
       const continuing = old && old.to.tripId === vehicle.tripId && old.to.route?.type === vehicle.route?.type
-      const from = continuing ? positionAt(old, now) : vehicle
+      const from = continuing ? positionAt(old, rail ? now : busClock.current) : vehicle
       if (!rail) {
         const plan = confirmedBusPlayback(continuing ? old.target : undefined, vehicle, from, shape)
         if (plan.ignored && continuing) return [vehicle.id, { ...old, to: vehicle }]
@@ -62,7 +63,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
           const wheel = wheels.current.get(vehicle.id)
           if (wheel) wheels.current.set(vehicle.id, { ...wheel, position: vehicle })
         }
-        return [vehicle.id, { from, to: vehicle, target: plan.target, path: plan.path, start: now, shapeId, duration: plan.duration }]
+        return [vehicle.id, { from, to: vehicle, target: plan.target, path: plan.path, start: busClock.current, shapeId, duration: plan.duration }]
       }
       const predicted = predictFirstPosition(vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail)
       const moves = predicted.lat !== vehicle.lat || predicted.lng !== vehicle.lng
@@ -84,14 +85,19 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
     const trackList = Array.from(next.values())
     let raf = 0
     let last = -Infinity
+    let clockSample = now
     const tick = (time: number) => {
-      const done = trackList.every(track => time - track.start >= track.duration)
+      const railTrack = (track: Track) => track.to.route?.type === 'Tram'
+      const done = trackList.every(track => (railTrack(track) ? time : busClock.current) - track.start >= track.duration)
       if (done || time - last >= FRAME_MS) {
+        busClock.current = advanceBusClock(busClock.current, time - clockSample)
+        clockSample = time
         last = time
         const positions = trackList.map(track => {
-          const point = { ...track.to, ...positionAt(track, time) }
+          const sample = railTrack(track) ? time : busClock.current
+          const point = { ...track.to, ...positionAt(track, sample) }
           if (point.route?.type === 'Tram') return point
-          if (time - track.start < track.duration && (point.lat !== track.target.lat || point.lng !== track.target.lng)) point.dwelling = false
+          if (sample - track.start < track.duration && (point.lat !== track.target.lat || point.lng !== track.target.lng)) point.dwelling = false
           const pose = advanceBusPose(point, busPoses.current.get(point.id), track.shapeId ? shapes.get(track.shapeId) : undefined)
           busPoses.current.set(point.id, pose)
           return { ...point, bearing: pose.bearing }
