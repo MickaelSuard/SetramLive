@@ -127,9 +127,11 @@ export function advanceBusPose(point: BusPosition, previous?: VehiclePosition, s
   return { lat, lng, bearing: (old + Math.max(-limit, Math.min(limit, turn(old, target))) + 360) % 360 }
 }
 
-export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition, { rail = false } = {}) {
+export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition,
+  { rail = false, via }: { rail?: boolean; via?: VehiclePosition } = {}) {
   const route = indexRoute(points)
-  const direct = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)
+  const distance = (a: VehiclePosition, b: VehiclePosition) => Math.hypot((b.lat - a.lat) * 111_320, (b.lng - a.lng) * route.scale)
+  const direct = distance(from, to)
   type Match = ReturnType<typeof projectToRoute>
   const forward = (a: Match, b: Match) => a && b && (rail ? b.offset >= a.offset : b.offset > a.offset) && b.offset - a.offset <= Math.min(600, direct * 2.5 + 20)
   let start = projectToRoute(route, from, !rail), end = projectToRoute(route, to, !rail)
@@ -141,7 +143,17 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
       start = a; end = b; ignoreGpsBearing = true
     }
   }
-  if (!start || !end || !forward(start, end)) return undefined
+  if (!forward(start, end) && via) {
+    // Two consecutive fixes can confirm a forward course while the marker is still behind them.
+    const a = projectToRoute(route, from, false), b = projectToRoute(route, to, false), v = projectToRoute(route, via, false)
+    if (a && b && v && Math.max(a.distance, b.distance, v.distance) <= 12
+      && a.offset < v.offset && v.offset <= b.offset && b.offset - a.offset > 600
+      && v.offset - a.offset <= distance(from, via) * 2.5 + 20
+      && b.offset - v.offset <= Math.min(600, distance(via, to) * 2.5 + 20)) {
+      start = a; end = b; ignoreGpsBearing = true
+    } else return undefined
+  } else if (!forward(start, end)) return undefined
+  if (!start || !end) return undefined
   const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
   const sample = (offset: number, displacement = 0) => routePosition(route, Math.max(0, Math.min(route.total, offset + displacement)))
   const heading = (offset: number) => {
@@ -192,7 +204,9 @@ export function guardBusPlayback(points: readonly LatLng[], observedFrom: Vehicl
 type BusFix = BusPosition & Pick<Vehicle, 'timestamp'>
 
 export function advanceBusClock(clock: number, elapsed: number) {
-  return clock + Math.max(0, Math.min(100, elapsed))
+  // Keep slow renderers close to wall time, but cap a single wake-up step
+  // at about 5 m at the confirmed-playback speed limit.
+  return clock + Math.max(0, Math.min(300, elapsed))
 }
 
 export function confirmedBusPlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
@@ -221,7 +235,7 @@ export function confirmedVehiclePlayback(previous: BusFix | undefined, received:
     }
   }
   if (drawn.lat === received.lat && drawn.lng === received.lng) return { target: received, duration: 0 }
-  const path = shape && pathBetweenVehiclePoints(shape, drawn, received, { rail })
+  const path = shape && pathBetweenVehiclePoints(shape, drawn, received, { rail, via: previous })
   if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: previous, duration: 0, ignored: true }
   // Time the displayed distance, not just the packet interval. Never rush to catch up with the feed.
   const cadence = timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5

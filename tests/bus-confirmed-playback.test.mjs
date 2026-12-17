@@ -5,6 +5,18 @@ import * as motion from '../src/utils/vehicle.ts'
 const pt=(m,timestamp,bearing=0)=>({lat:48+m/111320,lng:.2,timestamp,bearing})
 const route=[pt(0),pt(900)]
 
+test('un affichage en retard suit le virage long confirmé par deux relevés sur la même course',()=>{
+ const bend=pt(500)
+ const previous={...bend,lng:.204,timestamp:100}, next={...previous,lng:.206,timestamp:115}
+ const course=[pt(0),bend,next]
+ for(const rail of [false,true]){
+  const plan=motion.confirmedVehiclePlayback(previous,next,pt(0),course,{rail})
+  const mid=plan.path?.(.5)
+  assert.ok(mid && Math.abs(mid.lng-bend.lng)<1e-10)
+  assert.ok(plan.duration>=55000)
+ }
+})
+
 test('un tram à quai après un grand écart GPS avance vers le relevé à une vitesse bornée',()=>{
  const previous=pt(0,100), next={...pt(500,110),speed:0,dwelling:true}
  const plan=motion.confirmedVehiclePlayback?.(previous,next,previous,route,{rail:true})
@@ -34,8 +46,13 @@ test('une branche ambiguë ne téléporte pas le bus au nouveau relevé',()=>{
 
 test('une frame retardée ne fait pas rattraper tout le temps perdu en un seul pas',()=>{
  const elapsed=motion.advanceBusClock?.(1000,600)
- assert.ok(elapsed>1000&&elapsed<=1100)
+ assert.equal(elapsed,1300)
  assert.equal(motion.advanceBusClock(1000,50),1050)
+})
+
+test('des images espacées de 250 ms ne ralentissent pas durablement le déplacement',()=>{
+ const hold=Array.from({length:60},()=>250).reduce(motion.advanceBusClock,0)
+ assert.equal(hold,15000)
 })
 
 test('la première position d’un bus en mouvement reste le point GPS mesuré',()=>{
