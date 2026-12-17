@@ -166,28 +166,6 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
   }
 }
 
-export function busSyncAdjustment(points: readonly LatLng[], previous: VehiclePosition, received: BusPosition,
-  drawn: VehiclePosition, correction: VehiclePosition, target: VehiclePosition) {
-  const route = indexRoute(points)
-  const match = (point: VehiclePosition) => projectToRoute(route, point, false)
-  const start = match(previous), report = match(received), visible = match(drawn)
-  if (!start || !report || !visible || Math.max(start.distance, report.distance, visible.distance) > 12) return undefined
-  // Only reconcile a short retreat on the same unambiguous branch, not a detour or a true reversal.
-  const lead = visible.offset - report.offset
-  if (lead <= .75 || lead > 70 || report.offset < start.offset - 20 || visible.offset < start.offset - 1) return undefined
-  if (received.dwelling || received.speed === 0 || received.signalLost) {
-    return { target: received, correction: received, reanchor: true }
-  }
-  const clampBackward = (point: VehiclePosition) => {
-    const projected = match(point)
-    return projected && projected.distance <= 12 && projected.offset < visible.offset ? drawn : point
-  }
-  const next = clampBackward(target)
-  const first = clampBackward(correction)
-  if (first === correction && next === target) return undefined
-  return { target: next, correction: first, reanchor: false }
-}
-
 export function guardBusPlayback(points: readonly LatLng[], observedFrom: VehiclePosition, observedTo: VehiclePosition,
   drawn: VehiclePosition, firstTarget: VehiclePosition, finalTarget = firstTarget,
   firstPath?: ReturnType<typeof pathBetweenVehiclePoints>, tailPath?: ReturnType<typeof pathBetweenVehiclePoints>) {
@@ -209,6 +187,31 @@ export function guardBusPlayback(points: readonly LatLng[], observedFrom: Vehicl
   // if none can be validated, show that reading without inventing the crossing in between.
   const path = distanceToRoute(drawn) <= 12 ? pathBetweenVehiclePoints(points, drawn, observedTo) : undefined
   return { target: observedTo, path }
+}
+
+type BusFix = BusPosition & Pick<Vehicle, 'timestamp'>
+
+export function confirmedBusPlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
+  shape?: readonly LatLng[]) {
+  if (!previous) return { target: received, duration: 0 }
+  const timestamp = received.timestamp ?? 0, priorTimestamp = previous.timestamp ?? 0
+  if (timestamp > 0 && priorTimestamp > 0 && timestamp <= priorTimestamp) return { target: previous, duration: 0, ignored: true }
+  if (shape) {
+    const route = indexRoute(shape)
+    const last = projectToRoute(route, previous, false), next = projectToRoute(route, received, false)
+    if (last && next && Math.max(last.distance, next.distance) <= 12 && last.offset - next.offset > .75 && last.offset - next.offset <= 30) {
+      const backwards = (point: BusFix, offset: number) => point.bearing !== undefined
+        && Math.cos((point.bearing - (routePosition(route, offset).bearing ?? 0)) * Math.PI / 180) < -.5
+      if (!backwards(previous, last.offset) || !backwards(received, next.offset) || (received.speed ?? 0) <= 3) {
+        return { target: previous, duration: 0, ignored: true }
+      }
+    }
+  }
+  if (drawn.lat === received.lat && drawn.lng === received.lng) return { target: received, duration: 0 }
+  const duration = Math.min(8000, Math.max(1000, (timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5) * 750))
+  const path = shape && pathBetweenVehiclePoints(shape, drawn, received)
+  if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: received, duration: 0 }
+  return { target: received, path, duration }
 }
 
 export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' | 'speed' | 'timestamp' | 'signalLost'>, now: number) {
