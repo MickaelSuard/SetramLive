@@ -68,7 +68,7 @@ function indexRoute(points: readonly LatLng[]) {
   return route
 }
 
-function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition, useGpsBearing = true) {
+function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition, useGpsBearing = true, requireUnique = true) {
   let best: { distance: number; offset: number } | undefined
   let alternative: typeof best
   for (const segment of route.segments) {
@@ -84,7 +84,7 @@ function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehicleP
       best = candidate
     } else if (Math.abs(best.offset - candidate.offset) > 60 && (!alternative || distance < alternative.distance)) alternative = candidate
   }
-  if (best && alternative && Math.abs(best.offset - alternative.offset) > 60 && alternative.distance <= best.distance + 4) return undefined
+  if (requireUnique && best && alternative && Math.abs(best.offset - alternative.offset) > 60 && alternative.distance <= best.distance + 4) return undefined
   return best
 }
 
@@ -164,6 +164,29 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
         return { ...sample(distance), bearing: heading(distance) }
       } }
   }
+}
+
+export function guardBusPlayback(points: readonly LatLng[], observedFrom: VehiclePosition, observedTo: VehiclePosition,
+  drawn: VehiclePosition, firstTarget: VehiclePosition, finalTarget = firstTarget,
+  firstPath?: ReturnType<typeof pathBetweenVehiclePoints>, tailPath?: ReturnType<typeof pathBetweenVehiclePoints>) {
+  const route = indexRoute(points)
+  const distanceToRoute = (point: VehiclePosition) => projectToRoute(route, point, false, false)?.distance ?? Infinity
+  const unsafeStraight = (from: VehiclePosition, to: VehiclePosition) => {
+    const distance = Math.hypot((to.lat - from.lat) * 111_320, (to.lng - from.lng) * route.scale)
+    const samples = Math.min(80, Math.max(2, Math.ceil(distance / 6)))
+    for (let i = 0; i <= samples; i++) {
+      if (distanceToRoute(interpolateVehicle(from, to, i / samples)) > 15) return true
+    }
+    return false
+  }
+  if (distanceToRoute(observedFrom) > 12 || distanceToRoute(observedTo) > 12) return undefined
+  const unsafeFirst = !(firstPath ?? pathBetweenVehiclePoints(points, drawn, firstTarget)) && unsafeStraight(drawn, firstTarget)
+  const unsafeTail = finalTarget !== firstTarget && !(tailPath ?? pathBetweenVehiclePoints(points, firstTarget, finalTarget)) && unsafeStraight(firstTarget, finalTarget)
+  if (!unsafeFirst && !unsafeTail) return undefined
+  // The prediction has no safe continuation. Prefer a route to the actual reading;
+  // if none can be validated, show that reading without inventing the crossing in between.
+  const path = distanceToRoute(drawn) <= 12 ? pathBetweenVehiclePoints(points, drawn, observedTo) : undefined
+  return { target: observedTo, path }
 }
 
 export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' | 'speed' | 'timestamp' | 'signalLost'>, now: number) {

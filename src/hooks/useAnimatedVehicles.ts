@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { advanceBusPose, FIRST_PLAYBACK_MS, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
+import { advanceBusPose, FIRST_PLAYBACK_MS, guardBusPlayback, interpolateVehicle, pathBetweenVehiclePoints, predictFirstPosition, tramFallbackBearing, vehicleMotionCorrection } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
@@ -58,11 +58,16 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
       const target = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, FIRST_PLAYBACK_MS, shape, rail) : predicted
       const correction = moves && continuing ? vehicleMotionCorrection(from, vehicle, nowUtc, PLAYBACK_MS, shape, rail) : undefined
       const path = shape && pathBetweenVehiclePoints(shape, from, correction ?? target, { rail })
+      const tail = shape && correction && pathBetweenVehiclePoints(shape, correction, target, { rail })
+      if (!rail && shape && continuing && (!path || (correction && !tail))) {
+        const safe = guardBusPlayback(shape, old.to, vehicle, from, correction ?? target, target, path, tail)
+        if (safe) return [vehicle.id, { from, to: vehicle, target: safe.target, path: safe.path, start: now, shapeId, duration: safe.path ? PLAYBACK_MS : 0 }]
+      }
       const bearing = rail && !path && continuing ? tramFallbackBearing(old.to, vehicle, from.bearing) : undefined
       return [vehicle.id, { from, to: vehicle, target: bearing === undefined ? target : { ...target, bearing }, start: now, shapeId,
         duration: moves ? FIRST_PLAYBACK_MS : old ? PLAYBACK_MS : 0,
         correction: correction && bearing !== undefined ? { ...correction, bearing } : correction, path,
-        tail: shape && correction && pathBetweenVehiclePoints(shape, correction, target, { rail }) }]
+        tail }]
     }))
     tracks.current = next
     for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
