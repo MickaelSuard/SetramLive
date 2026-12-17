@@ -197,6 +197,15 @@ export function advanceBusClock(clock: number, elapsed: number) {
 
 export function confirmedBusPlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
   shape?: readonly LatLng[]) {
+  return confirmedVehiclePlayback(previous, received, drawn, shape)
+}
+
+export function samePlaybackVehicle(previous: Pick<Vehicle, 'id'> | undefined, incoming: Pick<Vehicle, 'id'>) {
+  return previous?.id === incoming.id
+}
+
+export function confirmedVehiclePlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
+  shape?: readonly LatLng[], { rail = false } = {}) {
   if (!previous) return { target: received, duration: 0 }
   const timestamp = received.timestamp ?? 0, priorTimestamp = previous.timestamp ?? 0
   if (timestamp > 0 && priorTimestamp > 0 && timestamp <= priorTimestamp) return { target: previous, duration: 0, ignored: true }
@@ -206,13 +215,13 @@ export function confirmedBusPlayback(previous: BusFix | undefined, received: Bus
     if (last && next && Math.max(last.distance, next.distance) <= 12 && last.offset - next.offset > .75 && last.offset - next.offset <= 30) {
       const backwards = (point: BusFix, offset: number) => point.bearing !== undefined
         && Math.cos((point.bearing - (routePosition(route, offset).bearing ?? 0)) * Math.PI / 180) < -.5
-      if (!backwards(previous, last.offset) || !backwards(received, next.offset) || (received.speed ?? 0) <= 3) {
+      if (rail || !backwards(previous, last.offset) || !backwards(received, next.offset) || (received.speed ?? 0) <= 3) {
         return { target: previous, duration: 0, ignored: true }
       }
     }
   }
   if (drawn.lat === received.lat && drawn.lng === received.lng) return { target: received, duration: 0 }
-  const path = shape && pathBetweenVehiclePoints(shape, drawn, received)
+  const path = shape && pathBetweenVehiclePoints(shape, drawn, received, { rail })
   if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: previous, duration: 0, ignored: true }
   // Time the displayed distance, not just the packet interval. Never rush to catch up with the feed.
   const cadence = timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5

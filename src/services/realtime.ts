@@ -4,6 +4,7 @@ import { collectLivePassages } from '../utils/livePassages'
 import type { PassageFeed } from '../utils/livePassages'
 import type { RealtimeSnapshot, StaticNetwork, Vehicle } from '../types/transit'
 import { vehicleJourney } from '../utils/vehicle'
+import { realtimeRoute } from '../utils/realtimeRoute'
 
 type MaybeLong = number | string | { toString(): string } | null | undefined
 
@@ -108,7 +109,7 @@ function mapVehicle(entity: FeedMessageLike['entity'][number], network?: StaticN
   const routeId = vehicle.trip?.routeId ?? (tripId ? network?.tripRouteIds[tripId] : undefined)
   const stopId = vehicle.stopId
   const stop = stopId ? network?.stopsById[stopId] : undefined
-  const route = routeId ? network?.routesById[routeId] : undefined
+  const route = realtimeRoute(routeId, network?.routesById)
   const stopSequence = Object.hasOwn(vehicle, 'currentStopSequence') ? normalizeNumber(vehicle.currentStopSequence) : undefined
   const stopStatus = vehicle.currentStatus === 1 || vehicle.currentStatus === 'STOPPED_AT' ? 'stopped' : 'transit'
   const journey = vehicleJourney({ tripId, stopId, stopSequence, stopStatus }, network)

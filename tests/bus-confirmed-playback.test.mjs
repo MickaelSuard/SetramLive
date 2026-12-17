@@ -5,6 +5,20 @@ import * as motion from '../src/utils/vehicle.ts'
 const pt=(m,timestamp,bearing=0)=>({lat:48+m/111320,lng:.2,timestamp,bearing})
 const route=[pt(0),pt(900)]
 
+test('un tram à quai après un grand écart GPS avance vers le relevé à une vitesse bornée',()=>{
+ const previous=pt(0,100), next={...pt(500,110),speed:0,dwelling:true}
+ const plan=motion.confirmedVehiclePlayback?.(previous,next,previous,route,{rail:true})
+ assert.ok(plan?.path && plan.duration>=30000)
+ assert.ok(plan.path(.5).lat>previous.lat&&plan.path(.5).lat<next.lat)
+ assert.ok(Math.abs(plan.path(1).lat-next.lat)<1e-10)
+})
+
+test('le chargement des données de ligne ne réinitialise pas un véhicule déjà affiché',()=>{
+ const before={...pt(0,100),id:'303',tripId:'t'}, next={...pt(150,115),id:'303',tripId:'t',route:{type:'Bus'}}
+ assert.equal(motion.samePlaybackVehicle?.(before,next),true)
+ assert.equal(motion.samePlaybackVehicle?.(before,{...next,id:'304'}),false)
+})
+
 test('un écart de 700 m ne se transforme pas en trajet à 315 km/h',()=>{
  const previous=pt(0,100), next=pt(700,110)
  const plan=motion.confirmedBusPlayback(previous,next,previous,route)
