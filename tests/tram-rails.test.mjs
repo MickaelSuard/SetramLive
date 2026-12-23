@@ -22,6 +22,9 @@ test('un mauvais relevé lointain ou en arrière ne devient pas un trajet sur le
 test('sur voie confirmée, une petite correction atteint sa cible sans attendre le paquet suivant',()=>{
  const last=fix(160,0,10), next=fix(195,0,20)
  const plan=motion.confirmedVehiclePlayback(last,next,last,rail,{rail:true,mappedRail:true})
- assert.ok(plan.path && plan.duration<7500 && plan.duration>=2100)
+ assert.ok(plan.path && plan.duration<=2500 && plan.duration>=2100)
+ assert.ok(Math.abs(plan.path(0).lat-last.lat)<1e-10)
  assert.ok(Math.abs(plan.path(1).lat-next.lat)<1e-10)
+ const coordinates = ({lat,lng})=>[lat,lng]
+ assert.deepEqual(coordinates(plan.path(10)),coordinates(plan.path(1)))
 })

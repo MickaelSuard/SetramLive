@@ -262,7 +262,10 @@ export function confirmedVehiclePlayback(previous: BusFix | undefined, received:
       (point.lng - last.lng) * Math.cos(point.lat * Math.PI / 180) * 111_320))
     last = point
   }
-  const duration = Math.max(1000, Math.min(15_000, cadence * (mappedRail && path ? 650 : 950)), maxStep * 24 * 60)
+  // A verified rail path can catch up as soon as the fix arrives; it does not
+  // need to spend the whole polling interval approaching the measured position.
+  const smoothing = mappedRail && path ? Math.min(2500, cadence * 650) : Math.min(15_000, cadence * 950)
+  const duration = Math.max(1000, smoothing, maxStep * 24 * 60)
   return { target: received, path, duration }
 }
 
