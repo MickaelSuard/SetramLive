@@ -14,6 +14,13 @@ import type {
   TripStop,
 } from '../types/transit'
 
+import tramRailPaths from '../constants/tramRailPaths.json'
+
+const tramRailByShape: Record<string, keyof typeof tramRailPaths> = {
+  T10003: 'T1:1', T10007: 'T1:1', T10002: 'T1:0', T10105: 'T1:0', T20064: 'T2:0', T20062: 'T2:1',
+}
+const mappedRailPoints = new Map(Object.entries(tramRailPaths).map(([id, path]) => [id, path.map(([lat, lng]) => ({ lat, lng }))]))
+
 type CsvRow = Record<string, string | undefined>
 
 type ShapePoint = LatLng & {
@@ -367,12 +374,17 @@ function parseShapes(csv: string, shapeRouteIds: Map<string, string>): Shape[] {
     .map(([id, points]) => {
       // These points also guide vehicles: uniform downsampling can erase the entire arc of a turn.
       const sortedPoints = points.sort((a, b) => a.sequence - b.sequence).map(({ lat, lng }) => ({ lat, lng }))
+      const routeId = shapeRouteIds.get(id) ?? ''
+      const railKey = tramRailByShape[id]
+      const rails = railKey?.startsWith(`${routeId}:`) ? mappedRailPoints.get(railKey) : undefined
+      const geometry = rails ?? sortedPoints
 
       return {
         id,
-        routeId: shapeRouteIds.get(id) ?? '',
-        points: sortedPoints,
-        bounds: getBounds(sortedPoints),
+        routeId,
+        points: geometry,
+        bounds: getBounds(geometry),
+        mappedRails: Boolean(rails),
       }
     })
     .filter((shape) => shape.routeId && shape.points.length > 1)

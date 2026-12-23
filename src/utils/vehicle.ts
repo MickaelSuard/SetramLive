@@ -68,16 +68,16 @@ function indexRoute(points: readonly LatLng[]) {
   return route
 }
 
-function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition, useGpsBearing = true, requireUnique = true) {
+function projectToRoute(route: ReturnType<typeof indexRoute>, position: VehiclePosition, useGpsBearing = true, requireUnique = true, limit = 20) {
   let best: { distance: number; offset: number } | undefined
   let alternative: typeof best
   for (const segment of route.segments) {
     if (useGpsBearing && position.bearing !== undefined && Math.cos((position.bearing - segment.bearing) * Math.PI / 180) < .25) continue
     const x = (position.lng - segment.a.lng) * route.scale, y = (position.lat - segment.a.lat) * 111_320
-    if (Math.abs(x) > segment.length + 20 || Math.abs(y) > segment.length + 20) continue
+    if (Math.abs(x) > segment.length + limit || Math.abs(y) > segment.length + limit) continue
     const t = Math.max(0, Math.min(1, (x * segment.east + y * segment.north) / segment.length ** 2))
     const distance = Math.hypot(x - t * segment.east, y - t * segment.north)
-    if (distance > 20) continue
+    if (distance > limit) continue
     const candidate = { distance, offset: segment.start + t * segment.length }
     if (!best || distance < best.distance) {
       if (best && Math.abs(best.offset - candidate.offset) > 60) alternative = best
@@ -99,6 +99,20 @@ function routePosition(route: ReturnType<typeof indexRoute>, offset: number): Ve
   const segment = route.segments[low]
   const t = (offset - segment.start) / segment.length
   return { lat: segment.a.lat + t * segment.north / 111_320, lng: segment.a.lng + t * segment.east / route.scale, bearing: segment.bearing }
+}
+
+export function matchTramFix<T extends VehiclePosition & Pick<Vehicle, 'timestamp'>>(points: readonly LatLng[], raw: T, previous?: VehiclePosition & Pick<Vehicle, 'timestamp'>): T | undefined {
+  const route = indexRoute(points)
+  const match = projectToRoute(route, raw, false, true, 35)
+  if (!match) return undefined
+  const prior = previous && projectToRoute(route, previous, false, true, 1)
+  if (prior) {
+    const elapsed = (raw.timestamp ?? 0) - (previous?.timestamp ?? 0)
+    const advance = match.offset - prior.offset
+    if (elapsed < 0 || advance < -12 || (elapsed > 0 && advance > Math.min(600, elapsed * 22 + 35))) return undefined
+    if (advance < 0) return { ...raw, ...routePosition(route, prior.offset) }
+  }
+  return { ...raw, ...routePosition(route, match.offset) }
 }
 
 type BusPosition = VehiclePosition & Pick<Vehicle, 'speed' | 'dwelling' | 'signalLost'>
@@ -219,7 +233,7 @@ export function samePlaybackVehicle(previous: Pick<Vehicle, 'id'> | undefined, i
 }
 
 export function confirmedVehiclePlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
-  shape?: readonly LatLng[], { rail = false } = {}) {
+  shape?: readonly LatLng[], { rail = false, mappedRail = false } = {}) {
   if (!previous) return { target: received, duration: 0 }
   const timestamp = received.timestamp ?? 0, priorTimestamp = previous.timestamp ?? 0
   if (timestamp > 0 && priorTimestamp > 0 && timestamp <= priorTimestamp) return { target: previous, duration: 0, ignored: true }
@@ -248,7 +262,7 @@ export function confirmedVehiclePlayback(previous: BusFix | undefined, received:
       (point.lng - last.lng) * Math.cos(point.lat * Math.PI / 180) * 111_320))
     last = point
   }
-  const duration = Math.max(1000, Math.min(15_000, cadence * 950), maxStep * 24 * 60)
+  const duration = Math.max(1000, Math.min(15_000, cadence * (mappedRail && path ? 650 : 950)), maxStep * 24 * 60)
   return { target: received, path, duration }
 }
 

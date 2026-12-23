@@ -36,6 +36,7 @@ export type Shape = {
   routeId: string
   points: LatLng[]
   bounds: Bounds
+  mappedRails?: boolean
 }
 
 export type TripInfo = {

@@ -1,0 +1,27 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as motion from '../src/utils/vehicle.ts'
+
+const fix=(m,e,t)=>({lat:48+m/111320,lng:.2+e/74500,timestamp:t})
+const rail=[fix(0,0),fix(600,0)]
+
+test('la position confirmée du tram est projetée sur la voie, pas en bord de voie GPS',()=>{
+ const raw=fix(90,22,10)
+ const matched=motion.matchTramFix?.(rail,raw)
+ assert.ok(matched && Math.abs(matched.lng-.2)<1e-10)
+ assert.equal(matched.timestamp,10)
+})
+
+test('un mauvais relevé lointain ou en arrière ne devient pas un trajet sur les rails',()=>{
+ const last=fix(160,0,10)
+ assert.equal(motion.matchTramFix?.(rail,fix(180,120,20),last),undefined)
+ assert.equal(motion.matchTramFix?.(rail,fix(50,0,20),last),undefined)
+ assert.ok(motion.matchTramFix?.(rail,fix(220,0,20),last))
+})
+
+test('sur voie confirmée, une petite correction atteint sa cible sans attendre le paquet suivant',()=>{
+ const last=fix(160,0,10), next=fix(195,0,20)
+ const plan=motion.confirmedVehiclePlayback(last,next,last,rail,{rail:true,mappedRail:true})
+ assert.ok(plan.path && plan.duration<7500 && plan.duration>=2100)
+ assert.ok(Math.abs(plan.path(1).lat-next.lat)<1e-10)
+})

@@ -388,7 +388,10 @@ function addLayers(map: GLMap) {
     map.setPaintProperty(BUILDINGS, 'fill-extrusion-height', ['to-number', ['get', 'render_height'], 6])
     map.setPaintProperty(BUILDINGS, 'fill-extrusion-base', ['to-number', ['get', 'render_min_height'], 0])
   }
-  for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, { type: 'geojson', data: EMPTY })
+  for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, {
+    type: 'geojson', data: EMPTY,
+    ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' } : {}),
+  })
   const firstLabel = map.getStyle().layers.find(({ type }) => type === 'symbol')?.id
   map.addLayer({ id: ROUTE_LAYER, type: 'line', source: ROUTE_LAYER,
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
