@@ -1,17 +1,13 @@
 import type { ExpressionSpecification } from 'maplibre-gl'
 
-export const VEHICLE_VOLUME_START = 16.3
-export const VEHICLE_ICON_END = 18
-export const VEHICLE_DIRECTION_START = 17.65
-export const VEHICLE_DIRECTION_END = 18.4
+export const VEHICLE_DETAIL_ZOOM = 17.75
 
-// Let the volume become readable before fading out the screen-sized icon.
-export const VEHICLE_VOLUME_OPACITY: ExpressionSpecification =
-  ['interpolate', ['linear'], ['zoom'], VEHICLE_VOLUME_START, 0, 17.65, 1]
-
-export function vehicleIconOpacity(spatial: boolean): number | ExpressionSpecification {
-  return spatial ? ['interpolate', ['linear'], ['zoom'], 17.25, 1, VEHICLE_ICON_END, 0] : 1
+export function vehicleZoomRanges(spatial: boolean) {
+  return { iconMax: spatial ? VEHICLE_DETAIL_ZOOM : 24, volumeMin: VEHICLE_DETAIL_ZOOM }
 }
 
-export const VEHICLE_DIRECTION_OPACITY: ExpressionSpecification =
-  ['interpolate', ['linear'], ['zoom'], VEHICLE_DIRECTION_START, 0, 18, 1, VEHICLE_DIRECTION_END, 0]
+export function vehicleIconSize(spatial: boolean): ExpressionSpecification {
+  const selected: ExpressionSpecification = ['==', ['get', 'selected'], true]
+  const normalSize: ExpressionSpecification = ['case', selected, 1.12, .88]
+  return spatial ? ['interpolate', ['linear'], ['zoom'], 16, normalSize, VEHICLE_DETAIL_ZOOM, ['case', selected, 1.26, 1.03]] : normalSize
+}

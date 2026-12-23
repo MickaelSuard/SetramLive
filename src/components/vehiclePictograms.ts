@@ -2,7 +2,7 @@ import type { Map as GLMap } from 'maplibre-gl'
 
 export const VEHICLE_PICTOGRAMS = 'setram-vehicle-pictograms'
 export const VEHICLE_MODELS = 'setram-vehicle-models'
-export const VEHICLE_DIRECTIONS = 'setram-vehicle-directions'
+
 
 const busShape = 'M5 5H43Q46 5 46 8V20Q46 23 43 23H5Q2 23 2 20V8Q2 5 5 5Z'
 const tramShape = 'M8 6H14L16 8L18 6H30L32 8L34 6H39Q45 6 49 14Q45 22 39 22H34L32 20L30 22H18L16 20L14 22H8Q2 22 -2 14Q2 6 8 6Z'
@@ -35,7 +35,7 @@ const artwork = {
 } as const
 
 const arrow = 'M51 12H57V8L66 14L57 20V16H51Z'
-const arrow3D = 'M43 11H51V7L61 14L51 21V17H43Z'
+
 const spriteWidth = 88
 const boardingDoor = [['#172127', 'M20 17H28V23H20Z'], ['#ffcc6d', 'M20 21H28V23H20Z']] as const
 
@@ -75,18 +75,6 @@ export function addVehiclePictograms(map: GLMap) {
     map.addImage(`vehicle-${kind}-boarding`, pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
     pen.clearRect(50, 0, spriteWidth - 70, 28)
     map.addImage(`vehicle-${kind}-boarding-unknown`, pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
-    if (kind === 'bus') {
-      pen.clearRect(-20, 0, spriteWidth, 28)
-      pen.save()
-      pen.translate(5, 0) // Keep the 3D arrow anchored as before on the wider sprite.
-      const direction = new Path2D(arrow3D)
-      pen.fillStyle = '#132922'
-      pen.strokeStyle = '#fff'
-      pen.lineWidth = 1.7
-      pen.fill(direction)
-      pen.stroke(direction)
-      pen.restore()
-      map.addImage('vehicle-direction', pen.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 2 })
-    }
+
   }
 }
