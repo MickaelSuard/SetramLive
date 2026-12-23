@@ -7,6 +7,7 @@ import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { followFraction } from '../utils/cameraFollow'
 import type { LatLng, StaticNetwork, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
+import { VEHICLE_DIRECTION_END, VEHICLE_DIRECTION_OPACITY, VEHICLE_DIRECTION_START, VEHICLE_ICON_END, VEHICLE_VOLUME_OPACITY, VEHICLE_VOLUME_START, vehicleIconOpacity } from '../utils/vehicleZoom'
 
 import { MapControls } from './MapControls'
 import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
@@ -92,7 +93,13 @@ export function VectorTransitMap(props: VectorProps) {
     const hit = (event: MapMouseEvent) => {
       if (!map.getLayer(STOP_LAYER)) return null
       const { x, y } = event.point
-      const features = map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers: [VEHICLE_PICTOGRAMS, VEHICLE_DIRECTIONS, VEHICLE_MODELS, 'setram-vehicle-labels', STOP_LAYER] })
+      const zoom = map.getZoom()
+      const spatial = map.getLayoutProperty(VEHICLE_MODELS, 'visibility') === 'visible'
+      const layers = ['setram-vehicle-labels', STOP_LAYER]
+      if (!spatial || zoom < VEHICLE_ICON_END) layers.push(VEHICLE_PICTOGRAMS)
+      if (spatial && zoom > VEHICLE_VOLUME_START) layers.push(VEHICLE_MODELS)
+      if (spatial && zoom > VEHICLE_DIRECTION_START && zoom < VEHICLE_DIRECTION_END) layers.push(VEHICLE_DIRECTIONS)
+      const features = map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers })
       return features.find(({ layer }) => layer.id !== STOP_LAYER) ?? features[0]
     }
     map.on('mousemove', (event) => { map.getCanvas().style.cursor = hit(event) ? 'pointer' : '' })
@@ -222,7 +229,7 @@ export function VectorTransitMap(props: VectorProps) {
       const candidates = mode === '3D' ? [...animatedVehicles].sort((a, b) => Number(b.id === selectedVehicleId) - Number(a.id === selectedVehicleId)) : []
       for (const vehicle of candidates) {
         const selected = vehicle.id === selectedVehicleId
-        if (zoom < 14.5 || (!selected && (zoom < 17 || !bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
+        if (zoom < 17 || (!selected && (!bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
         const front = coordinates(vehicleFront(vehicle, vehicle.trail))
         const destination = vehicle.destination ?? 'Destination inconnue'
         // Approximate the height of the roof while keeping the text upright and tappable.
@@ -322,7 +329,7 @@ export function VectorTransitMap(props: VectorProps) {
     if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_DIRECTIONS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_MODELS, 'visibility', spatial ? 'visible' : 'none')
-    map.setLayerZoomRange(VEHICLE_PICTOGRAMS, 0, spatial ? 14.5 : 24)
+    map.setPaintProperty(VEHICLE_PICTOGRAMS, 'icon-opacity', vehicleIconOpacity(spatial))
     if (spatial) {
       flatZoom.current = map.getZoom()
       map.setMaxPitch(65)
@@ -395,11 +402,11 @@ function addLayers(map: GLMap) {
     'circle-color': ['match', ['get', 'kind'], 'Bus', '#bb4c34', 'Tram', '#315f91', 'Mixte', '#684781', '#575c65'],
     'circle-stroke-width': 1.5, 'circle-stroke-color': '#fff',
   } })
-  map.addLayer({ id: VEHICLE_MODELS, type: 'fill-extrusion', minzoom: 14.5, source: VEHICLE_MODELS,
+  map.addLayer({ id: VEHICLE_MODELS, type: 'fill-extrusion', minzoom: VEHICLE_VOLUME_START, source: VEHICLE_MODELS,
     layout: { visibility: 'none' }, paint: {
       'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'height'],
       'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-vertical-gradient': true,
-      'fill-extrusion-opacity': 1,
+      'fill-extrusion-opacity': VEHICLE_VOLUME_OPACITY,
   } })
   map.addLayer({ id: VEHICLE_PICTOGRAMS, type: 'symbol', source: VEHICLE_LAYER, layout: {
     'icon-image': ['get', 'icon'], 'icon-rotate': ['get', 'rotation'],
@@ -407,12 +414,12 @@ function addLayers(map: GLMap) {
     'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'viewport', 'icon-allow-overlap': true,
     'icon-ignore-placement': true, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 2, 1],
   } })
-  map.addLayer({ id: VEHICLE_DIRECTIONS, type: 'symbol', source: VEHICLE_LAYER, minzoom: 14.5, maxzoom: 17.4,
+  map.addLayer({ id: VEHICLE_DIRECTIONS, type: 'symbol', source: VEHICLE_LAYER, minzoom: VEHICLE_DIRECTION_START, maxzoom: VEHICLE_DIRECTION_END,
     filter: ['==', ['get', 'hasHeading'], true], layout: {
       visibility: 'none', 'icon-image': 'vehicle-direction', 'icon-rotate': ['get', 'rotation'],
       'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'viewport', 'icon-allow-overlap': true,
       'icon-ignore-placement': true,
-    } })
+    }, paint: { 'icon-opacity': VEHICLE_DIRECTION_OPACITY } })
   map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, layout: {
     'text-field': ['get', 'route'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
     'text-offset': [0, 1.9], 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
