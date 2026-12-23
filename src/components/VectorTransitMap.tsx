@@ -1,5 +1,5 @@
 import { LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
-import type { GeoJSONSource, MapMouseEvent } from 'maplibre-gl'
+import type { GeoJSONSource, MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
@@ -14,7 +14,7 @@ import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
 import { StopInfoPanel } from './StopInfoPanel'
 import { VehicleInfoPanel } from './VehicleInfoPanel'
 import type { TransitMapProps } from './TransitMap'
-import { addVehiclePictograms, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
+import { vehiclePictogram, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 const CENTER = coordinates(DEFAULT_CENTER)
@@ -30,7 +30,7 @@ type Mode = '2D' | '3D'
 type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; onModeChange: (mode: Mode) => void }
 
 export function VectorTransitMap(props: VectorProps) {
-  const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, showStops, showRoutes, loading, onUnavailable } = props
+  const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, showStops, showRoutes, loading, networkError, onUnavailable } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
@@ -56,6 +56,12 @@ export function VectorTransitMap(props: VectorProps) {
   const routePoints = useMemo(() => selectedRouteId ? routeShapes?.flatMap(({ points }) => points) : undefined, [routeShapes, selectedRouteId])
 
   useEffect(() => { actions.current = props }, [props])
+  useEffect(() => {
+    if (!ready || !window.matchMedia('(max-width: 740px)').matches) return
+    // On small screens the credits open unfolded, then shrink to their (i) button as they do on the first drag.
+    const fold = window.setTimeout(() => frame.current?.querySelector('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show'), 6000)
+    return () => window.clearTimeout(fold)
+  }, [ready])
   useEffect(() => { selectedPoint.current = followedVehicle ?? selectedVehicle }, [followedVehicle, selectedVehicle])
 
   useEffect(() => {
@@ -97,8 +103,15 @@ export function VectorTransitMap(props: VectorProps) {
       const spatial = map.getLayoutProperty(VEHICLE_MODELS, 'visibility') === 'visible'
       const { iconMax } = vehicleZoomRanges(spatial)
       const layers = ['setram-vehicle-labels', STOP_LAYER, zoom < iconMax ? VEHICLE_PICTOGRAMS : VEHICLE_MODELS]
-      const features = map.queryRenderedFeatures([[x - 5, y - 5], [x + 5, y + 5]], { layers })
-      return features.find(({ layer }) => layer.id !== STOP_LAYER) ?? features[0]
+      // Overview icons are smaller than a fingertip: look precisely first, then take the nearest one around.
+      for (const reach of [5, 16]) {
+        const features = map.queryRenderedFeatures([[x - reach, y - reach], [x + reach, y + reach]], { layers })
+        const distance = ({ geometry }: MapGeoJSONFeature) => geometry.type === 'Point' ? map.project(geometry.coordinates as [number, number]).dist(event.point) : 0
+        const candidates = features.filter(({ layer }) => layer.id !== STOP_LAYER)
+        const nearest = (candidates.length ? candidates : features).sort((a, b) => distance(a) - distance(b))[0]
+        if (nearest) return nearest
+      }
+      return undefined
     }
     map.on('mousemove', (event) => { map.getCanvas().style.cursor = hit(event) ? 'pointer' : '' })
     const pointerEvents = new AbortController()
@@ -176,7 +189,7 @@ export function VectorTransitMap(props: VectorProps) {
     if (!ready || !map) return
     const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(mode === '3D' ? vehicleMapPosition(vehicle) : vehicle, {
       key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
-      icon: `vehicle-${vehicleKind(vehicle)}${vehicleIsBoarding(vehicle) ? '-boarding' : ''}${vehicle.bearing === undefined ? '-unknown' : ''}`, rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
+      icon: vehiclePictogram(map, vehicleKind(vehicle), vehicle.route?.color, vehicle.bearing !== undefined, vehicleIsBoarding(vehicle)), rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
     const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: mode === '3D'
@@ -371,8 +384,8 @@ export function VectorTransitMap(props: VectorProps) {
           if (vehicles.length) fit(map, vehicles)
           else map.easeTo({ center: CENTER, zoom: HOME_ZOOM, duration: duration() })
         }} />
-      <div className="map-key glass" aria-label="Légende des arrêts"><span><i />Bus</span><span><i />Tram</span><span><i />Mixte</span></div>
-      {(!ready || loading) && <div className="map-status" role="status">{ready ? 'Chargement du réseau…' : 'Chargement du fond de carte…'}</div>}
+      <div className="map-key glass" role="group" aria-label="Légende des arrêts"><b>Arrêts</b><span><i />Bus</span><span><i />Tram</span><span><i />Mixte</span></div>
+      {(!ready || loading || networkError) && <div className="map-status" role="status">{!ready ? 'Chargement du fond de carte…' : loading ? 'Chargement du réseau…' : networkError}</div>}
       {selectedVehicle && <VehicleInfoPanel vehicle={selectedVehicle} onClose={props.onClearVehicle} following={props.following} onResumeFollow={props.onResumeFollow} />}
       {selectedStop && network && <StopInfoPanel stop={selectedStop} network={network} vehicles={allVehicles}
         onClose={() => setSelectedStopId(null)} onSelectVehicle={(id) => { setSelectedStopId(null); props.onSelectVehicle(id) }} />}
@@ -381,7 +394,6 @@ export function VectorTransitMap(props: VectorProps) {
 }
 
 function addLayers(map: GLMap) {
-  addVehiclePictograms(map)
   if (map.getLayer('poi_transit')) map.setLayoutProperty('poi_transit', 'visibility', 'none')
   if (map.getLayer(BUILDINGS)) {
     map.setLayoutProperty(BUILDINGS, 'visibility', 'none')
@@ -390,7 +402,7 @@ function addLayers(map: GLMap) {
   }
   for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, {
     type: 'geojson', data: EMPTY,
-    ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>' } : {}),
+    ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' } : {}),
   })
   const firstLabel = map.getStyle().layers.find(({ type }) => type === 'symbol')?.id
   map.addLayer({ id: ROUTE_LAYER, type: 'line', source: ROUTE_LAYER,
@@ -417,7 +429,7 @@ function addLayers(map: GLMap) {
 
   map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, layout: {
     'text-field': ['get', 'route'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
-    'text-offset': [0, 1.9], 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
+    'text-offset': ['interpolate', ['linear'], ['zoom'], 11, ['literal', [0, 1.1]], 13, ['literal', [0, 1.35]], 15, ['literal', [0, 1.9]]], 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
   }, paint: { 'text-color': '#172b43', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
 }
 

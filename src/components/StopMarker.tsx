@@ -2,7 +2,7 @@ import { divIcon } from 'leaflet'
 import { memo, useMemo } from 'react'
 import { Marker } from 'react-leaflet'
 import type { Stop } from '../types/transit'
-import { getStopTransportKind } from '../utils/schedule'
+import { getStopTransportKind } from '../utils/stopKind'
 
 type StopMarkerProps = {
   stop: Stop

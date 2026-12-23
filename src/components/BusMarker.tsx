@@ -3,6 +3,7 @@ import { memo, useMemo } from 'react'
 import { Marker } from 'react-leaflet'
 import type { Vehicle } from '../types/transit'
 import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
+import { UNASSIGNED_COLOR } from '../utils/color'
 import { vehicleIsBoarding, vehicleKind } from '../utils/vehicleModels'
 import { boardingMarkup } from './boardingMarkup'
 import { vehiclePictogramSvg } from './vehiclePictograms'
@@ -19,14 +20,14 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
   const boarding = vehicleIsBoarding(vehicle)
   const kind = vehicleKind(vehicle)
   const bearing = Number.isFinite(vehicle.bearing) ? vehicle.bearing : undefined
-  const routeColor = vehicle.route?.color ?? '#dc2626'
+  const routeColor = vehicle.route?.color ?? UNASSIGNED_COLOR
   const textColor = vehicle.route?.textColor ?? '#ffffff'
   const icon = useMemo(
     () =>
       divIcon({
         className: 'setram-vehicle-icon',
         html: `<span class="setram-vehicle-marker ${selected ? 'setram-vehicle-marker--selected' : ''}">
-          <span class="setram-vehicle-pictogram" style="transform:rotate(${bearing === undefined ? 0 : bearing - 90}deg)">${vehiclePictogramSvg(kind, bearing !== undefined, boarding)}${boarding ? `<span class="vehicle-boarding" aria-hidden="true">${boardingMarkup}</span>` : ''}</span>
+          <span class="setram-vehicle-pictogram" style="transform:rotate(${bearing === undefined ? 0 : bearing - 90}deg)">${vehiclePictogramSvg(kind, bearing !== undefined, boarding, routeColor)}${boarding ? `<span class="vehicle-boarding" aria-hidden="true">${boardingMarkup}</span>` : ''}</span>
           <span class="setram-vehicle-route" style="background:${escapeHtml(
             routeColor,
           )};color:${escapeHtml(textColor)}">${escapeHtml(routeLabel)}</span>

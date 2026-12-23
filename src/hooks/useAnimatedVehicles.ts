@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { advanceBusClock, advanceBusPose, confirmedVehiclePlayback, interpolateVehicle, matchTramFix, samePlaybackVehicle, tramFallbackBearing } from '../utils/vehicle'
+import { advanceBusClock, advanceBusPose, confirmedVehiclePlayback, interpolateVehicle, matchTramFix, playbackExpired, samePlaybackVehicle, tramFallbackBearing } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
@@ -13,7 +13,9 @@ const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz
 
 function positionAt(track: Track, time: number) {
   const progress = track.duration ? (time - track.start) / track.duration : 1
-  return track.path?.(progress) ?? interpolateVehicle(track.from, track.target, progress)
+  // Both ends can be whole vehicles: keep the position only, or an old fix would overwrite the current line and status.
+  const { lat, lng, bearing, alongRoute }: VehiclePosition = track.path?.(progress) ?? interpolateVehicle(track.from, track.target, progress)
+  return { lat, lng, bearing, alongRoute }
 }
 
 export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
@@ -40,9 +42,13 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
       const moving = (point: Vehicle) => (point.speed ?? 0) > (rail ? 3 : .5)
       if (old && !geometry?.mappedRails && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status && old.to.signalLost === vehicle.signalLost
         && old.shapeId === shapeId && old.to.tripId === vehicle.tripId && moving(vehicle) === moving(old.to) && old.to.route?.type === vehicle.route?.type) {
-        return [vehicle.id, { ...old, to: vehicle }]
+        // A repeated position confirms the target: keep its age current so a long stop is not taken for a gap.
+        const confirmed = old.target.lat === vehicle.lat && old.target.lng === vehicle.lng
+        return [vehicle.id, { ...old, to: vehicle, target: confirmed ? { ...old.target, timestamp: vehicle.timestamp } : old.target }]
       }
-      const active = samePlaybackVehicle(old?.to, vehicle) ? old : undefined
+      const expired = old !== undefined && playbackExpired(old.target, old.to.timestamp, vehicle)
+      if (expired) for (const history of [trails, tramPoses, busPoses, wheels]) history.current.delete(vehicle.id)
+      const active = samePlaybackVehicle(old?.to, vehicle) && !expired ? old : undefined
       const sameTrip = active?.to.tripId === vehicle.tripId
       const priorRail = sameTrip && active?.shapeId === shapeId && active?.railMatched ? active.target : undefined
       const useMappedRail = rail && geometry?.mappedRails && shape

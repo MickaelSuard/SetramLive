@@ -1,6 +1,7 @@
 import type { Feature, Polygon } from 'geojson'
 import type { Vehicle } from '../types/transit'
 import type { VehiclePosition } from './vehicle'
+import { mix, UNASSIGNED_COLOR } from './color.ts'
 
 type ModelPart = 'chassis' | 'body' | 'glazing' | 'roof' | 'hinge' | 'pantograph' | 'headlights' | 'wheels' | 'wheelDetail' | 'trim' | 'direction' | 'display' | 'door' | 'doorway' | 'step'
 type ModelProperties = { key: string; part: ModelPart; kind: 'bus' | 'tram'; height: number; base: number; color: string }
@@ -119,7 +120,8 @@ export function vehicleGeometry(vehicle: RenderVehicle, selected = false, trail:
   if (!Number.isFinite(lat) || Math.abs(lat) >= 85 || !Number.isFinite(lng) || Math.abs(lng) > 180) return []
   const kind = vehicleKind(vehicle)
   const tram = kind === 'tram'
-  const color = tram ? '#bc4e29' : '#dc5727'
+  const color = vehicle.route?.color ?? UNASSIGNED_COLOR
+  const roof = selected ? mix(color, '#ffffff', .3) : color
   const features: Feature<Polygon, ModelProperties>[] = []
   const { sections, hinges } = tram ? tramSections(vehicle, trail) : { sections: [vehicle], hinges: [] }
   const front = sections[0]
@@ -162,9 +164,9 @@ export function vehicleGeometry(vehicle: RenderVehicle, selected = false, trail:
     }
     box('chassis', 0, length - 0.3, width - 0.2, 0.2, 0.65, '#242629')
     sidePanel('body', 0.65, 2.12, color)
-    sidePanel('trim', 2.12, 2.28, tram ? '#dd8460' : '#f7e9da')
+    sidePanel('trim', 2.12, 2.28, mix(color, '#ffffff', .45))
     sidePanel('glazing', 2.28, 3.08, '#193437', length - .04)
-    box('roof', 0, length - 0.18, width - 0.06, 3.08, 3.34, tram ? (selected ? '#e58252' : '#c65932') : (selected ? '#fff3de' : '#f5eadd'), bevel)
+    box('roof', 0, length - 0.18, width - 0.06, 3.08, 3.34, roof, bevel)
     if (i === 0) {
       if (open) {
         box('doorway', door, 1.56, .10, .68, 2.75, '#12171b', .03, width / 2 - .54)
@@ -190,7 +192,7 @@ export function vehicleGeometry(vehicle: RenderVehicle, selected = false, trail:
     box('pantograph', 0, 1.1, 0.35, 3.78, 4.12, '#443b3c', 0.12)
     box('pantograph', 0.30, 0.22, 1.30, 4.12, 4.20, '#443b3c', 0.07)
   } else {
-    box('roof', -1.05, 2.65, 1.25, 3.34, 3.56, '#e5dccd', 0.2)
+    box('roof', -1.05, 2.65, 1.25, 3.34, 3.56, mix(color, '#ffffff', .45), 0.2)
     for (const side of [-1, 1]) {
       for (const y of [-3.65, 3.65]) {
         pose = shift(front, y, side * 1.19)

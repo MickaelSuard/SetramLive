@@ -4,7 +4,7 @@ type WorkerRequest = {
   type: 'load-static-network'
 }
 
-type WorkerResponse =
+export type WorkerResponse =
   | {
       type: 'static-network-ready'
       data: Awaited<ReturnType<typeof loadStaticNetwork>>

@@ -24,6 +24,7 @@ export type TransitMapProps = {
   showStops: boolean
   showRoutes: boolean
   loading: boolean
+  networkError?: string
   onSelectVehicle: (vehicleId: string) => void
   onClearVehicle: () => void
   following: boolean
@@ -178,7 +179,8 @@ export function TransitMap({
           <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClearVehicle} />
         </MapContainer>
 
-        <div className="map-key glass" aria-label="Légende des arrêts">
+        <div className="map-key glass" role="group" aria-label="Légende des arrêts">
+          <b>Arrêts</b>
           <LegendMarker variant="bus" label="Bus" />
           <LegendMarker variant="tram" label="Tram" />
           <LegendMarker variant="mixed" label="Mixte" />
@@ -356,10 +358,13 @@ function MapResizeController() {
   const map = useMap()
   useEffect(() => {
     const container = map.getContainer()
-    function syncBoardingZoom() { container.toggleAttribute('data-boarding-close', map.getZoom() >= BOARDING_DETAIL_ZOOM) }
-    syncBoardingZoom()
-    map.on('zoomend', syncBoardingZoom)
-    return () => { map.off('zoomend', syncBoardingZoom); container.removeAttribute('data-boarding-close') }
+    function syncZoom() {
+      container.toggleAttribute('data-boarding-close', map.getZoom() >= BOARDING_DETAIL_ZOOM)
+      container.toggleAttribute('data-overview', map.getZoom() < 14)
+    }
+    syncZoom()
+    map.on('zoomend', syncZoom)
+    return () => { map.off('zoomend', syncZoom) }
   }, [map])
 
   useEffect(() => {

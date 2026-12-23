@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import { fetchVehiclePositions } from '../services/realtime'
 import type { LoadStatus, StaticNetwork, Vehicle } from '../types/transit'
+import { pollWhileVisible } from '../utils/poll'
 import { reconcileFleet } from '../utils/vehicle'
 
 type RealtimeState = {
@@ -24,55 +25,41 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
 
   useEffect(() => {
     let alive = true
-    let intervalId: number | undefined
+    let initial = true
 
-    const load = async (initial = false) => {
-      if (!alive) {
-        return
-      }
-
+    async function load() {
+      const first = initial
+      initial = false
       setState((current) => ({
         ...current,
-        status: initial && !current.vehicles.length ? 'loading' : current.status,
-        isRefreshing: !initial,
+        status: first && !current.vehicles.length ? 'loading' : current.status,
+        isRefreshing: !first,
       }))
 
       try {
         const snapshot = await fetchVehiclePositions(network)
-
-        if (!alive) {
-          return
-        }
-
+        if (!alive) return
         setState(current => {
           const fleet = reconcileFleet(current.fleet, snapshot)
           return { status: 'ready', fleet, vehicles: fleet.vehicles, feedTimestamp: fleet.feedTimestamp,
             fetchedAt: snapshot.fetchedAt, version: snapshot.version, isRefreshing: false }
         })
       } catch (error) {
-        if (!alive) {
-          return
-        }
-
+        console.warn('Lecture du temps réel impossible', error)
+        if (!alive) return
         const fetchedAt = Date.now()
         setState(current => {
           const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
           return { ...current, fleet, fetchedAt, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
-            error: error instanceof Error ? error.message : 'Lecture du temps réel impossible', isRefreshing: false }
+            error: 'Positions en direct indisponibles, nouvel essai automatique.', isRefreshing: false }
         })
-      } finally {
-        if (alive) intervalId = window.setTimeout(() => { void load() }, REALTIME_REFRESH_MS)
       }
     }
 
-    void load(true)
-
+    const stop = pollWhileVisible(load, REALTIME_REFRESH_MS)
     return () => {
       alive = false
-
-      if (intervalId) {
-        window.clearTimeout(intervalId)
-      }
+      stop()
     }
   }, [network])
 

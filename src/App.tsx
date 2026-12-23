@@ -45,7 +45,7 @@ function App() {
     network: networkState.data,
     vehicles: fleetFilter === 'all' ? vehicles : vehicles.filter((vehicle) => vehicle.route?.type === fleetFilter),
     allVehicles: realtimeState.vehicles, selectedVehicleId, selectedRouteId,
-    showStops, showRoutes, loading: networkState.status === 'loading' || realtimeState.status === 'loading',
+    showStops, showRoutes, loading: networkState.status === 'loading' || realtimeState.status === 'loading', networkError: networkState.error,
     onSelectVehicle: selectVehicle, onClearVehicle: clearVehicle, following, onPauseFollow: pauseFollow, onResumeFollow: resumeFollow,
   }
 
@@ -62,7 +62,7 @@ function App() {
             {useFallbackMap ? (
               <>
                 <TransitMap {...mapProps} />
-                <p className="map-status" role="status">Carte vectorielle indisponible · vue 2D</p>
+                <p className="map-status" role="status">{networkState.error ?? 'Carte vectorielle indisponible · vue 2D'}</p>
               </>
             ) : <VectorTransitMap {...mapProps} onUnavailable={fallbackTo2D} preferredMode={mapMode} onModeChange={setMapMode} />}
           </Suspense>

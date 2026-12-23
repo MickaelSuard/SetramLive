@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as motion from '../src/utils/vehicle.ts'
+import { findRailPath } from '../src/utils/tramRails.ts'
 
 const fix=(m,e,t)=>({lat:48+m/111320,lng:.2+e/74500,timestamp:t})
 const rail=[fix(0,0),fix(600,0)]
@@ -27,4 +28,13 @@ test('sur voie confirmée, une petite correction atteint sa cible sans attendre 
  assert.ok(Math.abs(plan.path(1).lat-next.lat)<1e-10)
  const coordinates = ({lat,lng})=>[lat,lng]
  assert.deepEqual(coordinates(plan.path(10)),coordinates(plan.path(1)))
+})
+
+test('la voie est reconnue par sa géométrie et son sens, quel que soit l’identifiant du tracé',()=>{
+ const out=[fix(0,0),fix(400,0),fix(400,300)], back=[...out].reverse().map(p=>({...p,lng:p.lng+4/74500}))
+ const rails=new Map([['T1:0',out],['T1:1',back],['T2:0',out]])
+ assert.equal(findRailPath('T1',[fix(2,1),fix(399,2),fix(401,290)],rails),out)
+ assert.equal(findRailPath('T1',[fix(401,290),fix(399,2),fix(2,1)],rails),back)
+ assert.equal(findRailPath('T1',[fix(0,0),fix(200,60),fix(400,300)],rails),undefined,'service dévié : tracé GTFS conservé')
+ assert.equal(findRailPath('C4',out,rails),undefined)
 })

@@ -26,3 +26,11 @@ test('en perspective, l’icône grandit avant le passage au volume sans devenir
     assert.equal(valueAt(zoomPaint.vehicleIconSize(false), 19, selected), wide)
   }
 })
+
+test('en vue d’ensemble les icônes sont plus petites, et le véhicule choisi ressort', () => {
+  for (const spatial of [false, true]) {
+    const expr = zoomPaint.vehicleIconSize(spatial)
+    assert.ok(valueAt(expr, 12.6) < .6 && valueAt(expr, 12.6) > .45)
+    assert.ok(valueAt(expr, 12.6, true) > valueAt(expr, 12.6) * 1.4)
+  }
+})

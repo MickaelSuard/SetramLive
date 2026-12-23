@@ -42,28 +42,7 @@ export type Shape = {
 export type TripInfo = {
   id: string
   routeId?: string
-  serviceId?: string
   shapeId?: string
-  headsign?: string
-  directionId?: number
-}
-
-export type ServiceCalendar = {
-  id: string
-  weekdays: boolean[]
-  startDate: string
-  endDate: string
-  exceptions: Record<string, 1 | 2>
-}
-
-export type StopDeparture = {
-  tripId: string
-  routeId: string
-  serviceId?: string
-  stopId: string
-  stopName?: string
-  arrivalSeconds: number
-  departureSeconds: number
   headsign?: string
   directionId?: number
 }
@@ -77,14 +56,10 @@ export type StaticNetwork = {
   routes: Route[]
   routesById: Record<string, Route>
   shapes: Shape[]
-  shapeIdsByRouteId: Record<string, string[]>
   tripRouteIds: Record<string, string>
   tripShapeIds: Record<string, string>
   tripsById: Record<string, TripInfo>
   tripStopsByTripId: Record<string, TripStop[]>
-  servicesById: Record<string, ServiceCalendar>
-  stopDeparturesByStopId: Record<string, StopDeparture[]>
-  loadedAt: number
 }
 
 export type Vehicle = LatLng & {

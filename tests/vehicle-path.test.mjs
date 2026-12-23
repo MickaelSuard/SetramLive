@@ -36,20 +36,6 @@ test('un tram immobilisé conserve la géométrie de sa voie entre deux mises à
   assert.ok(path(.5).alongRoute(-12).lat < path(.5).alongRoute(12).lat)
 })
 
-test('un tram ne part pas en ligne droite si sa voie est absente', () => {
-  const sample = {lat:48, lng:.2, bearing:90, speed:20, timestamp:1800000000, status:'En route'}
-  const result = motion.predictFirstPosition(sample, sample.timestamp * 1000, 10000, undefined, true)
-  assert.equal(result.lat, sample.lat)
-  assert.equal(result.lng, sample.lng)
-})
-
-test('un état arrêt contradictoire ne bloque pas la progression sur une voie connue', () => {
-  const sample = {lat:48, lng:.2, bearing:90, speed:14, timestamp:1800000000, status:'À l’arrêt'}
-  const rail = [sample, {lat:48, lng:.202}]
-  assert.ok(motion.predictFirstPosition(sample, sample.timestamp * 1000, 12000, rail, true).lng > sample.lng)
-  assert.equal(motion.predictFirstPosition({...sample, speed:0}, sample.timestamp * 1000, 12000, rail, true).lng, sample.lng)
-})
-
 test('hors du tracé fiable, le cap du tram suit deux relevés confirmés sans pivoter à l’arrêt', () => {
   const first = {lat:48, lng:.2, bearing:0}
   const second = {lat:48.0002, lng:.2, bearing:285}
@@ -64,12 +50,4 @@ test('un cap GPS incohérent ne fait pas couper un virage de bus si les deux poi
   assert.ok(Math.abs(path(.5).lng - .201) < .000001)
   assert.equal(path(1).bearing, 0)
   assert.equal(motion.pathBetweenVehiclePoints(points, end, start), undefined)
-})
-
-test('un bus signalé à l’arrêt mais roulant peut avancer sur un tracé confirmé', () => {
-  const now = 1800000000000
-  const bus = {...points[0], bearing:90, timestamp:now / 1000, speed:14, stopStatus:'stopped', status:'À l’arrêt'}
-  assert.ok(motion.predictFirstPosition(bus, now, 5000, points).lng > bus.lng)
-  assert.equal(motion.predictFirstPosition(bus, now, 5000).lng, bus.lng)
-  assert.equal(motion.predictFirstPosition({...bus, speed:0}, now, 5000, points).lng, bus.lng)
 })

@@ -1,9 +1,10 @@
 import { BusFront, ChevronRight, MapPin, TramFront, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Route, StaticNetwork, Stop, Vehicle } from '../types/transit'
-import { getStopTransportKind } from '../utils/schedule'
+import { getStopTransportKind } from '../utils/stopKind'
 import { fetchLivePassages } from '../services/realtime'
 import type { LivePassage } from '../utils/livePassages'
+import { pollWhileVisible } from '../utils/poll'
 import { RouteBadge } from './RouteBadge'
 
 type StopInfoPanelProps = {
@@ -29,15 +30,13 @@ export function StopInfoPanel({ stop, network, vehicles, onClose, onSelectVehicl
 
   useEffect(() => {
     const controller = new AbortController()
-    let next: number | undefined
     async function refresh() {
       const rows = await fetchLivePassages(controller.signal).catch(() => [])
       if (controller.signal.aborted) return
       setLive({ rows, now: Date.now() / 1000 })
-      next = window.setTimeout(refresh, 15_000)
     }
-    void refresh()
-    return () => { controller.abort(); window.clearTimeout(next) }
+    const stop = pollWhileVisible(refresh, 15_000)
+    return () => { stop(); controller.abort() }
   }, [])
 
   return (

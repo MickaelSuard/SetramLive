@@ -223,13 +223,20 @@ export function advanceBusClock(clock: number, elapsed: number) {
   return clock + Math.max(0, Math.min(300, elapsed))
 }
 
-export function confirmedBusPlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
-  shape?: readonly LatLng[]) {
-  return confirmedVehiclePlayback(previous, received, drawn, shape)
-}
-
 export function samePlaybackVehicle(previous: Pick<Vehicle, 'id'> | undefined, incoming: Pick<Vehicle, 'id'>) {
   return previous?.id === incoming.id
+}
+
+/**
+ * True when the drawn position is history and must be replaced rather than animated: nothing was received for a while
+ * (locked phone, feed outage), or the vehicle is now too far for any path. When fixes kept arriving but were rejected,
+ * the marker catches up along its route instead of jumping in front of the user.
+ */
+export function playbackExpired(target: LatLng & Pick<Vehicle, 'timestamp'>, lastReceived: number | undefined, received: LatLng & Pick<Vehicle, 'timestamp'>) {
+  const now = received.timestamp
+  if (now === undefined || target.timestamp === undefined || now - target.timestamp <= 45) return false
+  const away = Math.hypot(received.lat - target.lat, (received.lng - target.lng) * Math.cos(received.lat * Math.PI / 180)) * 111_320
+  return away > (now - (lastReceived ?? now) > 45 ? 60 : 600)
 }
 
 export function confirmedVehiclePlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
@@ -273,48 +280,6 @@ export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' 
   const age = vehicle.timestamp === undefined ? Infinity : now - vehicle.timestamp * 1000
   return !vehicle.signalLost && vehicle.stopStatus === 'stopped' && Boolean(vehicle.stopId)
     && vehicle.speed !== undefined && vehicle.speed >= 0 && vehicle.speed <= .5 && age >= -2000 && age <= 25_000
-}
-
-export const FIRST_PLAYBACK_MS = 12_000
-
-export function predictFirstPosition(vehicle: VehiclePosition & Pick<Vehicle, 'speed' | 'timestamp' | 'status' | 'signalLost' | 'dwelling' | 'stopStatus'>,
-  now: number, elapsed: number, shape?: readonly LatLng[], rail = false): VehiclePosition {
-  const { lat, lng, bearing, speed, timestamp, status } = vehicle
-  const origin = { lat, lng, bearing }
-  const age = timestamp === undefined ? Infinity : now - timestamp * 1000
-  const conflictingStop = Boolean(shape && vehicle.stopStatus === 'stopped' && (speed ?? 0) >= 8)
-  if (rail && !shape) return origin
-  if (vehicle.signalLost || vehicle.dwelling || age < -2000 || age > 25000 || (!rail && status !== 'En route' && !conflictingStop) || speed === undefined || !Number.isFinite(speed) || speed <= (rail ? 3 : .5)
-    || ((!rail || !shape) && (bearing === undefined || !Number.isFinite(bearing))) || Math.abs(lat) >= 85) return origin
-  // Use the same km/h convention as the vehicle card for this feed.
-  const metres = Math.min(rail || conflictingStop ? 35 : Infinity, Math.min(8, speed / 3.6) * Math.max(0, Math.min(elapsed, FIRST_PLAYBACK_MS)) / 1000)
-  if (shape && metres > 0) {
-    const route = indexRoute(shape)
-    const start = projectToRoute(route, origin, !rail)
-    return start ? routePosition(route, Math.min(route.total, start.offset + metres)) : origin
-  }
-  const angle = (bearing ?? 0) * Math.PI / 180
-  return { lat: lat + metres * Math.cos(angle) / 111_320,
-    lng: lng + metres * Math.sin(angle) / (111_320 * Math.cos(lat * Math.PI / 180)), bearing }
-}
-
-export function vehicleMotionCorrection(drawn: VehiclePosition, vehicle: Vehicle, now: number, elapsed: number, shape?: readonly LatLng[], rail = false): VehiclePosition {
-  const predicted = predictFirstPosition(vehicle, now, elapsed, shape, rail)
-  if (rail) {
-    if (shape && drawn.alongRoute && (predicted.lng !== vehicle.lng || predicted.lat !== vehicle.lat)) {
-      const route = indexRoute(shape)
-      const current = projectToRoute(route, drawn, false), next = projectToRoute(route, predicted, false)
-      if (current && next && current.offset > next.offset && current.offset - next.offset < 50) return drawn
-    }
-    return predicted
-  }
-  if ((predicted.lng === vehicle.lng && predicted.lat === vehicle.lat) || vehicle.bearing === undefined || drawn.bearing === undefined) return predicted
-  const angle = vehicle.bearing * Math.PI / 180
-  const north = (predicted.lat - drawn.lat) * 111_320
-  const east = (predicted.lng - drawn.lng) * Math.cos(vehicle.lat * Math.PI / 180) * 111_320
-  const aligned = Math.cos((vehicle.bearing - drawn.bearing) * Math.PI / 180) > .7
-  return aligned && Math.hypot(north, east) < 70 && north * Math.cos(angle) + east * Math.sin(angle) < 0
-    ? { ...drawn, bearing: vehicle.bearing } : predicted
 }
 
 export function interpolateVehicle(from: VehiclePosition, to: VehiclePosition, progress: number): VehiclePosition {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { loadStaticNetwork } from '../services/gtfs'
 import type { LoadStatus, StaticNetwork } from '../types/transit'
+import type { WorkerResponse } from '../workers/gtfsWorker'
 
 type StaticNetworkState = {
   status: LoadStatus
@@ -8,80 +9,60 @@ type StaticNetworkState = {
   error?: string
 }
 
+const RETRY_MS = [3_000, 8_000, 20_000, 60_000]
+
 export function useStaticNetwork() {
-  const [state, setState] = useState<StaticNetworkState>({
-    status: 'loading',
-  })
+  const [state, setState] = useState<StaticNetworkState>({ status: 'loading' })
 
   useEffect(() => {
     let alive = true
-    const supportsWorker = typeof Worker !== 'undefined'
+    let pending = false
+    let done = false
+    let failures = 0
+    let retry: number | undefined
+    let worker: Worker | undefined
 
-    if (supportsWorker) {
-      const worker = new Worker(new URL('../workers/gtfsWorker.ts', import.meta.url), {
-        type: 'module',
-      })
-
-      worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-        if (!alive) {
-          return
-        }
-
-        if (event.data.type === 'static-network-ready') {
-          setState({ status: 'ready', data: event.data.data })
-          return
-        }
-
-        setState({ status: 'error', error: event.data.error })
+    function settle(data?: StaticNetwork, reason?: unknown) {
+      if (!alive || !pending) return
+      pending = false
+      worker?.terminate()
+      worker = undefined
+      if (data) {
+        done = true
+        setState({ status: 'ready', data })
+        return
       }
-
-      worker.onerror = () => {
-        if (alive) {
-          setState({ status: 'error', error: 'Chargement GTFS impossible' })
-        }
-      }
-
-      worker.postMessage({ type: 'load-static-network' satisfies WorkerRequest['type'] })
-
-      return () => {
-        alive = false
-        worker.terminate()
-      }
+      console.warn('Chargement GTFS impossible', reason)
+      setState({ status: 'error', error: 'Lignes et arrêts indisponibles, nouvel essai automatique.' })
+      retry = window.setTimeout(start, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)])
     }
 
-    loadStaticNetwork()
-      .then((data) => {
-        if (alive) {
-          setState({ status: 'ready', data })
-        }
-      })
-      .catch((error: unknown) => {
-        if (alive) {
-          setState({
-            status: 'error',
-            error: error instanceof Error ? error.message : 'Chargement GTFS impossible',
-          })
-        }
-      })
+    function start() {
+      if (!alive || pending || done) return
+      window.clearTimeout(retry)
+      pending = true
+      if (typeof Worker === 'undefined') {
+        loadStaticNetwork().then((data) => settle(data), (error: unknown) => settle(undefined, error))
+        return
+      }
+      worker = new Worker(new URL('../workers/gtfsWorker.ts', import.meta.url), { type: 'module' })
+      worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
+        if (data.type === 'static-network-ready') settle(data.data)
+        else settle(undefined, data.error)
+      }
+      worker.onerror = (event) => settle(undefined, event.message)
+      worker.postMessage({ type: 'load-static-network' })
+    }
 
+    start()
+    window.addEventListener('online', start)
     return () => {
       alive = false
+      window.clearTimeout(retry)
+      window.removeEventListener('online', start)
+      worker?.terminate()
     }
   }, [])
 
   return state
 }
-
-type WorkerRequest = {
-  type: 'load-static-network'
-}
-
-type WorkerResponse =
-  | {
-      type: 'static-network-ready'
-      data: StaticNetwork
-    }
-  | {
-      type: 'static-network-error'
-      error: string
-    }

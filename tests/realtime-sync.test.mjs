@@ -38,10 +38,16 @@ test('un relevé plus récent est accepté même si l’en-tête du flux ne chan
   assert.equal(next.vehicles[0].lng, .201)
 })
 
-test('les corrections minimes derrière une estimation ne font pas reculer le marqueur', () => {
-  const reported = { ...bus, lng: .2001, timestamp: 110 }
-  const drawn = { ...bus, lng: .2005 }
-  assert.equal(motion.vehicleMotionCorrection?.(drawn, reported, 110_000, 5000)?.lng, drawn.lng)
-  const turned = { ...reported, bearing: 270 }
-  assert.ok(motion.vehicleMotionCorrection?.(drawn, turned, 110_000, 5000)?.lng < drawn.lng)
+test('après une absence, un véhicule loin de sa dernière cible est replacé au lieu de rester figé', () => {
+  const later = (seconds, lng) => ({ ...bus, timestamp: bus.timestamp + seconds, lng })
+  assert.equal(motion.playbackExpired(bus, bus.timestamp, later(180, .203)), true)
+  assert.equal(motion.playbackExpired(bus, bus.timestamp, later(15, .202)), false, 'cadence normale : on anime')
+  assert.equal(motion.playbackExpired(bus, bus.timestamp, later(180, .2001)), false, 'véhicule resté sur place')
+  assert.equal(motion.playbackExpired({ ...bus, timestamp: undefined }, undefined, later(180, .22)), false)
+})
+
+test('des relevés rejetés pendant une minute se rattrapent en roulant, sauf au-delà de toute animation', () => {
+  const later = (seconds, lng) => ({ ...bus, timestamp: bus.timestamp + seconds, lng })
+  assert.equal(motion.playbackExpired(bus, bus.timestamp + 50, later(60, .205)), false)
+  assert.equal(motion.playbackExpired(bus, bus.timestamp + 170, later(180, .22)), true)
 })

@@ -20,7 +20,7 @@ button:disabled { cursor: wait; }
   background: var(--glass); border: 1px solid var(--edge); color: var(--ink); backdrop-filter: blur(14px);
 }
 @supports not (backdrop-filter: blur(1px)) { :root { --glass: #fcfefb; } }
-.setram-app { position: relative; isolation: isolate; height: 100dvh; overflow: hidden; --gutter: 14px; --header-height: 62px; --fleet-width: clamp(272px, 23vw, 332px); --map-start: var(--fleet-width); --dock-top: 14px; --content-left: 14px; --lower-clearance: 26px; }
+.setram-app { position: relative; isolation: isolate; height: 100dvh; overflow: hidden; --gutter: 14px; --header-height: 62px; --fleet-width: clamp(272px, 23vw, 332px); --map-start: var(--fleet-width); --dock-top: 14px; --content-left: 14px; --lower-clearance: 36px; }
 .setram-app:has(.setram-fleet[data-collapsed="true"]) { --map-start: 0px; }
 .setram-header { position: absolute; z-index: 20; top: 0; inset-inline: 0; height: var(--header-height); display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 20px; border-width: 0 0 1px; }
 .setram-brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
@@ -90,12 +90,13 @@ button:disabled { cursor: wait; }
 .setram-app .leaflet-container .map-controls { z-index: 1000; }
 .map-stop-picker { position: absolute; z-index: 5; top: var(--dock-top); left: var(--content-left); max-width: min(230px, calc(100% - var(--content-left) - 125px)); height: 44px; padding: 0 9px; border-radius: 9px; font-size: 12px; }
 .map-key { position: absolute; z-index: 5; pointer-events: none; bottom: var(--lower-clearance); right: var(--gutter); display: flex; gap: 10px; align-items: center; font-size: 11px; border-radius: 8px; padding: 6px 9px; }
+.map-key b { font-weight: 700; }
 .map-key span { display: inline-flex; align-items: center; gap: 4px; }
-.map-key i { width: 7px; height: 7px; border-radius: 100%; background: #d16955; }
-.map-key span:nth-child(2) i { background: #3981bd; }
-.map-key span:nth-child(3) i { background: #8d68b0; }
+.map-key i { width: 7px; height: 7px; border-radius: 100%; background: #bb4c34; }
+.map-key span:nth-of-type(2) i { background: #315f91; }
+.map-key span:nth-of-type(3) i { background: #684781; }
 .map-status { position: absolute; z-index: 10; bottom: calc(var(--lower-clearance) + 35px); left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); pointer-events: none; text-align: center; border-radius: 8px; padding: 8px 12px; font-size: 12px; }
-.setram-footer { position: absolute; z-index: 15; bottom: var(--lower-clearance); right: calc(var(--gutter) + 161px); border-radius: 8px; font-size: 11px; }
+.setram-footer { position: absolute; z-index: 15; bottom: var(--lower-clearance); right: calc(var(--gutter) + 210px); border-radius: 8px; font-size: 11px; }
 .setram-footer a { display: block; padding: 6px 8px; }
 .setram-footer a:hover { text-decoration: underline; }
 .setram-app .map-detail { position: absolute; z-index: 11; left: var(--content-left); right: auto; bottom: var(--lower-clearance); width: min(370px, calc(100% - 2 * var(--gutter))); max-height: min(34rem, calc(100% - var(--dock-top) - var(--lower-clearance) - 50px)); border-radius: 13px; box-shadow: 0 4px 20px rgb(22 46 37 / 12%); }
@@ -168,6 +169,9 @@ button:disabled { cursor: wait; }
   .fleet-layers { border-bottom: 1px solid var(--edge); }
   .fleet-list { padding-inline: 10px; }
   .setram-footer, .map-key { display: none; }
+  /* The bottom sheet covers the default corner: map credits must stay readable. */
+  .setram-app :is(.maplibregl-ctrl-bottom-right, .leaflet-bottom.leaflet-right) { top: calc(var(--dock-top) + 200px); bottom: auto; }
+  .setram-app .maplibregl-ctrl-attrib { max-width: 270px; font-size: 10px; line-height: 1.5; }
 }
 @media (max-height: 480px) and (min-width: 741px) {
   .setram-app { --header-height: 49px; }
@@ -187,6 +191,7 @@ button:disabled { cursor: wait; }
 .setram-stop-dot--selected { box-shadow: 0 0 0 4px #18181bc0; }
 .setram-vehicle-marker { display: flex; width: 44px; height: 48px; align-items: center; justify-content: center; flex-direction: column; }
 .setram-vehicle-marker:hover, .setram-vehicle-marker--selected { transform: scale(1.13); }
+.leaflet-container[data-overview] .setram-vehicle-marker:not(.setram-vehicle-marker--selected) { scale: .6; }
 .setram-vehicle-marker svg { filter: drop-shadow(0 1px 2px #0005); }
 .setram-vehicle-route { display: block; max-width: 44px; margin-top: 2px; overflow: hidden; padding: 2px 5px; border-radius: 6px; font-size: 10px; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .leaflet-zoom-animated, .leaflet-fade-anim .leaflet-popup { transition: none; } }
