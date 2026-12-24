@@ -8,7 +8,7 @@ import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
 
-type AnimatedVehicle = Vehicle & VehiclePosition & { trail?: readonly VehiclePosition[]; steering?: number; wheelPhase?: number; tramPose?: TramPose }
+export type AnimatedVehicle = Vehicle & VehiclePosition & { trail?: readonly VehiclePosition[]; steering?: number; wheelPhase?: number; tramPose?: TramPose }
 type WheelState = { position: VehiclePosition; tripId?: string; phase: number; steering: number }
 const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz.
 /** Vehicles need the routes to be set in motion: draw them together, unless the network is slow to come. */

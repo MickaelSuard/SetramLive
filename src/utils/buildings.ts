@@ -74,14 +74,21 @@ const WALLS: Record<number, Colour[]> = {
 const ROOFS: Record<number, Colour[]> = {
   1: [[158, 86, 62], [146, 78, 58], [170, 98, 72]], 2: [[74, 82, 94], [66, 74, 86], [84, 91, 101]], 3: [[142, 152, 158], [156, 164, 168]], 4: [[168, 166, 160], [180, 177, 170]],
 }
+/** Part of a mesh to draw or skip as a whole: first vertex, how many, then the middle and reach of what it covers, in metres. */
+export type Block = { from: number; count: number; x: number; y: number; reach: number }
+/** Blocks per side of a cell. */
+export const BLOCKS = 5
+
 /** x, y, z in metres from the cell's corner, then position on the wall in bays and floors. */
 export const STRIDE = 32
 
 /** Triangles for a whole cell, ready for the graphics card. Layout: 3 floats, 2 floats, normal (4 bytes), colour and kind (4), bay width, floor height, floors, seed (4). */
 export function buildingMesh(buildings: readonly Building[], i: number, j: number) {
   const north = 111_320, east = north * Math.cos((i + .5) * CELL.lat * Math.PI / 180)
-  let capacity = 4_096, count = 0
+  let capacity = 4_096, count = 0, box = [Infinity, Infinity, -Infinity, -Infinity]
+  const blocks: Block[] = []
   let bytes = new Uint8Array(capacity * STRIDE), view = new DataView(bytes.buffer)
+  let material = 0
   const vertex = (x: number, y: number, z: number, u: number, v: number, normal: readonly number[], colour: Colour, kind: number, params: readonly number[]) => {
     if (count === capacity) {
       const larger = new Uint8Array((capacity *= 2) * STRIDE)
@@ -90,14 +97,24 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
       view = new DataView(bytes.buffer)
     }
     const at = count++ * STRIDE
+    box = [Math.min(box[0], x), Math.min(box[1], y), Math.max(box[2], x), Math.max(box[3], y)]
     view.setFloat32(at, x, true); view.setFloat32(at + 4, y, true); view.setFloat32(at + 8, z, true)
     view.setFloat32(at + 12, u, true); view.setFloat32(at + 16, v, true)
     for (let k = 0; k < 3; k++) { view.setInt8(at + 20 + k, Math.round(normal[k] * 127)); view.setUint8(at + 24 + k, colour[k]) }
+    view.setInt8(at + 23, material)
     view.setUint8(at + 27, kind)
     for (let k = 0; k < 4; k++) view.setUint8(at + 28 + k, Math.max(0, Math.min(255, Math.round(params[k]))))
   }
 
-  for (const building of buildings) {
+  const place = ({ ring: [{ lat, lng }] }: Building) => Math.max(0, Math.min(BLOCKS - 1, Math.floor((lat / CELL.lat - i) * BLOCKS))) * BLOCKS + Math.max(0, Math.min(BLOCKS - 1, Math.floor((lng / CELL.lng - j) * BLOCKS)))
+  const sorted = buildings.map((building) => ({ building, block: place(building) })).sort((a, b) => a.block - b.block)
+  const close = () => {
+    const from = blocks.length ? blocks[blocks.length - 1].from + blocks[blocks.length - 1].count : 0
+    if (count > from) blocks.push({ from, count: count - from, x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2, reach: Math.hypot(box[2] - box[0], box[3] - box[1]) / 2 })
+    box = [Infinity, Infinity, -Infinity, -Infinity]
+  }
+  for (const [order, { building, block }] of sorted.entries()) {
+    if (order && sorted[order - 1].block !== block) close()
     const { eave, rise, usage } = building
     const ring = building.ring.map(({ lat, lng }) => [(lng - j * CELL.lng) * east, (lat - i * CELL.lat) * north])
     const seed = Math.abs(Math.round(ring[0][0] * 7.3 + ring[0][1] * 13.7)) % 251
@@ -112,8 +129,12 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
     while (floors > 1 && eave / floors < 2.35) floors--
     while (!plain && usage !== 5 && eave / floors > 4.2) floors++
     const storey = eave / floors
+    const trim: Colour = rise ? [96, 97, 100] : [176, 174, 168], plainQuad = (a: number[], b: number[], c: number[], d: number[], normal: readonly number[], colour: Colour) => {
+      for (const p of [a, b, c, a, c, d]) vertex(p[0], p[1], p[2], 0, 0, normal, colour, 3, [0, 0, 0, seed])
+    }
 
     ring.forEach((a, k) => {
+      material = building.wall
       const b = ring[(k + 1) % ring.length], length = Math.hypot(b[0] - a[0], b[1] - a[1])
       if (length < .05) return
       const normal = [(b[1] - a[1]) / length, (a[0] - b[0]) / length, 0]
@@ -126,11 +147,32 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
       for (let s = 1; s < stops.length; s++) {
         const [t, w] = [stops[s - 1], stops[s]]
         const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], q = [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w], hp = top(p), hq = top(q), n = bays || length / 2.75
-        const corner = (c: number[], r: number, z: number) => vertex(c[0], c[1], z, r * n, z / storey, normal, wall, usage === 2 ? 2 : 1, params)
+        const corner = (c: number[], r: number, z: number) => vertex(c[0], c[1], z, r * n, z / storey, normal, wall, (usage === 2 ? 2 : 1) + 4 * building.era, params)
         corner(p, t, 0); corner(q, w, 0); corner(q, w, hq); corner(p, t, 0); corner(q, w, hq); corner(p, t, hp)
+        if (building.blind[k] || length < 1.9 || eave < 2.4) continue
+        // Gutters and verges stand out from the wall.
+        const out = (c: number[], reach: number, z: number) => [c[0] + normal[0] * reach, c[1] + normal[1] * reach, z], reach = rise ? .24 : .1
+        plainQuad(out(p, reach, hp - .06), out(q, reach, hq - .06), out(q, reach, hq + .1), out(p, reach, hp + .1), normal, trim)
+        plainQuad(out(p, 0, hp - .06), out(q, 0, hq - .06), out(q, reach, hq - .06), out(p, reach, hp - .06), [0, 0, -1], trim)
+        plainQuad(out(p, 0, hp + .12), out(q, 0, hq + .12), out(q, reach, hq + .1), out(p, reach, hp + .1), [0, 0, 1], trim)
       }
     })
 
+    if (rise > 1.2 && usage !== 5 && !plain && half < 9 && seed % 4) {
+      // Astride the ridge, near a gable.
+      const alongs = ring.map(([x, y]) => x * cos + y * sin), from = Math.min(...alongs), to = Math.max(...alongs), size = [.42, .28], base = eave + rise * .75, height = eave + rise + .85
+      for (const place of seed % 3 ? [seed % 2 ? .1 : .9] : [.1, .9]) {
+        const l = from + (to - from) * place, x = l * cos - middle * sin, y = l * sin + middle * cos, at = (u: number, v: number, z: number) => [x + u * size[1] * cos - v * size[0] * sin, y + u * size[1] * sin + v * size[0] * cos, z]
+        const brick: Colour = building.wall === 1 || seed % 5 ? [150, 92, 74] : [196, 186, 168]
+        plainQuad(at(1, -1, base), at(1, 1, base), at(1, 1, height), at(1, -1, height), [cos, sin, 0], brick)
+        plainQuad(at(-1, 1, base), at(-1, -1, base), at(-1, -1, height), at(-1, 1, height), [-cos, -sin, 0], brick)
+        plainQuad(at(1, 1, base), at(-1, 1, base), at(-1, 1, height), at(1, 1, height), [-sin, cos, 0], brick)
+        plainQuad(at(-1, -1, base), at(1, -1, base), at(1, -1, height), at(-1, -1, height), [sin, -cos, 0], brick)
+        plainQuad(at(-1, -1, height), at(1, -1, height), at(1, 1, height), at(-1, 1, height), [0, 0, 1], [70, 62, 58])
+      }
+    }
+
+    material = building.roof
     for (const side of rise ? [-1, 1] : [0]) {
       const part: number[][] = []
       ring.forEach((a, k) => {
@@ -146,7 +188,8 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
       }
     }
   }
-  return { data: bytes.subarray(0, count * STRIDE), count }
+  close()
+  return { data: bytes.subarray(0, count * STRIDE), count, blocks }
 }
 
 /** Cells to have ready around a point. */

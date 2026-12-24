@@ -1,0 +1,94 @@
+import { RotateCcw, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, PointerEvent } from 'react'
+import { CabScene } from '../cab/scene'
+import type { AnimatedVehicle } from '../hooks/useAnimatedVehicles'
+import type { StaticNetwork } from '../types/transit'
+import { AHEAD, cabAngle, turnHead } from '../utils/cabCamera'
+import { clockNow } from '../utils/clock'
+import { formatTime } from '../utils/time'
+import { RouteBadge } from './RouteBadge'
+
+type CabViewProps = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; onExit: () => void }
+
+/** The driver's seat: drag to look around. */
+export default function CabView({ vehicles, id, network, late, onExit }: CabViewProps) {
+  const root = useRef<HTMLDivElement>(null)
+  const scene = useRef<CabScene | null>(null)
+  const head = useRef(AHEAD)
+  const finger = useRef<{ id: number; x: number; y: number } | null>(null)
+  const [status, setStatus] = useState<'loading' | 'ready' | 'broken'>('loading')
+  const [turned, setTurned] = useState(false)
+  const [touched, setTouched] = useState(false)
+  const vehicle = vehicles.find((one) => one.id === id)
+
+  useEffect(() => {
+    // A canvas gives its drawing context once: a fresh one each time the seat changes.
+    const surface = document.createElement('canvas')
+    root.current?.prepend(surface)
+    surface.className = 'cab-surface'
+    surface.setAttribute('aria-hidden', 'true')
+    surface.addEventListener('webglcontextlost', () => { if (scene.current) setStatus('broken') })
+    head.current = AHEAD
+    try {
+      scene.current = new CabScene(surface, network, () => setStatus('ready'))
+    } catch (error) {
+      console.warn('Vue conducteur indisponible', error)
+      queueMicrotask(() => setStatus('broken'))
+    }
+    return () => {
+      const old = scene.current
+      scene.current = null
+      old?.destroy()
+      surface.remove()
+    }
+  }, [id, network])
+  useEffect(() => { scene.current?.update({ vehicles, id, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network])
+  useEffect(() => {
+    const leave = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') onExit() }
+    document.addEventListener('keydown', leave)
+    return () => document.removeEventListener('keydown', leave)
+  }, [onExit])
+
+  function face(next: typeof AHEAD) {
+    head.current = next
+    scene.current?.look(next)
+    setTurned(Math.abs(next.yaw) > .12 || Math.abs(next.pitch - AHEAD.pitch) > .2)
+  }
+  function onPointerMove(event: PointerEvent<HTMLElement>) {
+    const from = finger.current
+    if (!from || from.id !== event.pointerId) return
+    const { clientWidth, clientHeight } = event.currentTarget, step = cabAngle(clientWidth / clientHeight) / clientHeight
+    // The street follows the finger, a little faster than it moves.
+    face(turnHead(head.current, (from.x - event.clientX) * step * 1.35, (event.clientY - from.y) * step * 1.1))
+    finger.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
+    setTouched(true)
+  }
+  const onPointerEnd = (event: PointerEvent) => { if (finger.current?.id === event.pointerId) finger.current = null }
+  function onKeyDown(event: KeyboardEvent) {
+    const step = { ArrowLeft: [-.12, 0], ArrowRight: [.12, 0], ArrowUp: [0, .08], ArrowDown: [0, -.08] }[event.key]
+    if (!step) return
+    event.preventDefault()
+    face(turnHead(head.current, step[0], step[1]))
+  }
+
+  const next = vehicle?.upcomingStops?.[0]?.name
+  return (
+    <div ref={root} className="cab-view" role="group" aria-label="Vue conducteur">
+      <div className="cab-look" role="application" tabIndex={0} aria-label="Vue depuis la cabine. Glisser, ou utiliser les flèches, pour tourner la tête."
+        onPointerDown={(event) => { if (finger.current) return; event.currentTarget.setPointerCapture(event.pointerId); finger.current = { id: event.pointerId, x: event.clientX, y: event.clientY } }}
+        onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd} onKeyDown={onKeyDown} />
+      <div className="cab">
+        {vehicle && <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? '–'} />}
+        <span className="cab-stop"><small>{vehicle?.dwelling ? 'À quai' : next ? 'Prochain arrêt' : 'Direction'}</small>
+          <strong>{(vehicle?.dwelling ? vehicle.stopName : undefined) ?? next ?? vehicle?.destination ?? 'Destination inconnue'}</strong></span>
+        <span className="cab-speed"><strong>{vehicle?.dwelling ? 0 : Math.round(vehicle?.speed ?? 0)}</strong><small>km/h</small></span>
+        <button type="button" className="icon-button" aria-label="Quitter la vue conducteur" onClick={onExit}><X size={22} aria-hidden="true" /></button>
+      </div>
+      {turned && status === 'ready' && <button type="button" className="cab-ahead" onClick={() => face(AHEAD)}><RotateCcw size={17} aria-hidden="true" /> Regarder devant</button>}
+      {status === 'ready' && !touched && <p className="cab-hint">Glisse pour tourner la tête</p>}
+      {status !== 'ready' && <p className="cab-wait" role="status">{status === 'loading' ? 'Installation en cabine…' : 'Cet appareil ne peut pas afficher la vue conducteur.'}</p>}
+      <small className="cab-credits">© IGN · © OpenStreetMap</small>
+    </div>
+  )
+}

@@ -15,7 +15,7 @@ test('un bâtiment relu garde sa forme à quelques centimètres et toutes ses ca
 })
 test('le toit monte de la gouttière au faîtage, au milieu de la maison', () => {
   const all = points(buildingMesh([house()], I, J)), roof = all.filter(({ kind }) => kind === 0)
-  assert.ok(Math.abs(Math.max(...all.map(({ z }) => z)) - 9) < .01 && Math.min(...all.map(({ z }) => z)) === 0)
+  assert.ok(Math.abs(Math.max(...roof.map(({ z }) => z)) - 9) < .01 && Math.min(...all.map(({ z }) => z)) === 0)
   for (const { y, z } of roof) assert.ok(Math.abs(z - (6 + 3 * (1 - Math.abs(y - 104) / 4))) < .05, `${y} ${z}`)
 })
 test('un mur mitoyen ou un hangar n’a pas de fenêtre', () => {

@@ -1,17 +1,6 @@
 import type { LatLng } from '../types/transit'
 
 export type CabView = LatLng & { bearing: number }
-export const CAB_PITCH = 78
-export const CAB_MAX_ZOOM = 23
-/** Vertical angle, in degrees. The map's usual 37 would be a telephoto lens on an upright phone. */
-export const CAB_FOV = 60
-/** Metres above the street: a little higher than a real cab, the map being flat. */
-const EYE = 6
-/** Metres between the eye and the point it looks at, on the ground ahead. */
-const SIGHT = EYE / Math.cos(CAB_PITCH * Math.PI / 180)
-const EARTH = 40_075_017
-/** Distance from the camera to the centre of the map, in map heights. */
-const CAMERA_DISTANCE = .5 / Math.tan(CAB_FOV * Math.PI / 360)
 
 /** Glides towards the vehicle: positions come 20 times a second, and a sharp turn must not swing the picture. */
 export function glide(view: CabView | undefined, target: LatLng & { bearing?: number }, elapsedMs: number): CabView {
@@ -22,19 +11,12 @@ export function glide(view: CabView | undefined, target: LatLng & { bearing?: nu
   return { lat: view.lat + (target.lat - view.lat) * near, lng: view.lng + (target.lng - view.lng) * near, bearing: (view.bearing + angle * turn + 360) % 360 }
 }
 
-/** Camera at the front of the vehicle, looking down its street. */
-export function cabCamera(view: CabView, height: number) {
-  const scale = Math.cos(view.lat * Math.PI / 180), heading = view.bearing * Math.PI / 180
-  const ahead = SIGHT * Math.sin(CAB_PITCH * Math.PI / 180) / EARTH * 360
-  return {
-    zoom: Math.min(CAB_MAX_ZOOM, Math.log2(EARTH * scale * CAMERA_DISTANCE * height / (512 * SIGHT))), bearing: view.bearing, pitch: CAB_PITCH,
-    center: { lat: view.lat + ahead * Math.cos(heading), lng: view.lng + ahead * Math.sin(heading) / scale },
-  }
-}
+/** Radians. An upright phone needs a tall angle to show both the street and the dashboard. */
+export function cabAngle(aspect: number) { return Math.max(54, Math.min(76, 2 * Math.atan(Math.tan(28 * Math.PI / 180) / aspect) * 180 / Math.PI)) * Math.PI / 180 }
 
-/** In front of the driver and close enough to matter; points behind the camera have no place on the screen. */
-export function inSight(view: LatLng & { bearing?: number }, { lat, lng }: LatLng) {
-  const heading = (view.bearing ?? 0) * Math.PI / 180
-  const east = (lng - view.lng) * Math.cos(view.lat * Math.PI / 180) * 111_320, north = (lat - view.lat) * 111_320
-  return east * Math.sin(heading) + north * Math.cos(heading) > 12 && Math.hypot(east, north) < 450
+export type Look = { yaw: number; pitch: number }
+export const AHEAD: Look = { yaw: 0, pitch: -.06 }
+/** Turns the head, in radians, as far as a neck goes. */
+export function turnHead({ yaw, pitch }: Look, right: number, up: number): Look {
+  return { yaw: Math.max(-2.3, Math.min(2.3, yaw + right)), pitch: Math.max(-.95, Math.min(.7, pitch + up)) }
 }

@@ -52,6 +52,7 @@ function App() {
   const selectedVehicle = selectedVehicleId ? realtimeState.vehicles.find(({ id }) => id === selectedVehicleId) : undefined
   const cab = Boolean(selectedVehicle && drivenId === selectedVehicleId && !useFallbackMap)
   const racing = selection?.kind === 'race'
+  const late = vehicleDelay(network, selectedVehicle, live, now)
   const selectedStop = selectedStopId ? network?.stopsById[selectedStopId] : undefined
   const open = useCallback((next: Selection, over = false) => {
     setOpened((current) => over ? [...current.slice(-5), next] : [next])
@@ -85,7 +86,7 @@ function App() {
   const pickLine = (routeId: string | null) => { setSelectedRouteId(routeId); setFleetFilter('all'); clear() }
 
   const head = selectedStop ? <StopHead stop={selectedStop} onClose={close} />
-    : selectedVehicleId ? <VehicleHead vehicle={selectedVehicle} late={vehicleDelay(network, selectedVehicle, live, now)} brief={cab} onClose={close} />
+    : selectedVehicleId ? <VehicleHead vehicle={selectedVehicle} late={late} brief={cab} onClose={close} />
       : racing ? <RaceHead onClose={close} />
       : <LinePicker network={network} vehicles={realtimeState.vehicles} selected={selectedRouteId} onSelect={pickLine} />
 
@@ -98,7 +99,7 @@ function App() {
           onToggleStops={() => setShowStops((current) => !current)} onToggleRoutes={() => setShowRoutes((current) => !current)}
           onReset={() => { clear(); setFleetFilter('all'); setSelectedRouteId(null); setShowStops(true); setShowRoutes(true); setMapMode('2D') }} />
         <Suspense fallback={<div className="map-status" role="status">Chargement de la carte…</div>}>
-          {useFallbackMap ? <TransitMap {...mapProps} /> : <VectorTransitMap {...mapProps} onUnavailable={fallbackTo2D} preferredMode={cab ? '3D' : mapMode} cab={cab} onExitCab={leaveCab} />}
+          {useFallbackMap ? <TransitMap {...mapProps} /> : <VectorTransitMap {...mapProps} onUnavailable={fallbackTo2D} preferredMode={mapMode} cab={cab} late={cab ? late : undefined} onExitCab={leaveCab} />}
         </Suspense>
       </main>
       <Panel detail={selection ? `${selection.kind}:${selection.id}` : null} label={selection ? 'Détail' : 'Lignes et véhicules'} head={head} lowered={cab}

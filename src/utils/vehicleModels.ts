@@ -38,6 +38,31 @@ export function vehicleFront(vehicle: RenderVehicle, trail: readonly Pose[] = []
   return vehicleKind(vehicle) === 'tram' ? shift(tramSections(vehicle, trail).sections[0], TRAM_LENGTH / 2) : shift(vehicle, BUS_LENGTH / 2)
 }
 
+/** Metres the driver looks ahead to choose where to face. */
+const GAZE = 16
+/** From the middle of the vehicle to the driver's eyes, at true size: seen from the street, nothing is enlarged. */
+const SEAT = { tram: COUPLING + TRAM_LENGTH / 2 - 1.7, bus: BUS_LENGTH / 2 - 1.3 }
+
+/** The driver's seat, facing the way ahead. In a bend, the front of a tram has turned long before its middle. */
+export function driverPose(vehicle: RenderVehicle): Pose {
+  const reach = SEAT[vehicleKind(vehicle)]
+  const seat = vehicle.alongRoute?.(reach), ahead = vehicle.alongRoute?.(reach + GAZE)
+  if (!seat || !ahead) return shift(vehicle, reach / SYMBOL_SCALE)
+  const north = ahead.lat - seat.lat, east = (ahead.lng - seat.lng) * Math.cos(seat.lat * Math.PI / 180)
+  // At the end of the line there is nothing further to look at.
+  if (Math.hypot(north, east) * METRES_PER_DEGREE < GAZE / 3) return { lat: seat.lat, lng: seat.lng, bearing: seat.bearing ?? vehicle.bearing }
+  return { lat: seat.lat, lng: seat.lng, bearing: normalized(Math.atan2(east, north) * 180 / Math.PI) }
+}
+
+/** The model at true size around its own middle, facing north: x right, y ahead, z up, in metres. */
+export function vehicleSolids(vehicle: RenderVehicle, bends: readonly [number, number]) {
+  const still = { ...vehicle, lat: 48, lng: .2, bearing: 0, steering: 0, wheelPhase: 0, alongRoute: undefined, tramPose: { lat: 48, lng: .2, headings: [bends[0], 0, bends[1]] as Headings } }
+  const north = METRES_PER_DEGREE / SYMBOL_SCALE, east = north * Math.cos(48 * Math.PI / 180)
+  return vehicleGeometry(still).filter(({ properties }) => properties.part !== 'direction').map(({ geometry, properties }) => ({
+    ring: geometry.coordinates[0].slice(0, -1).map(([lng, lat]) => [(lng - .2) * east, (lat - 48) * north]), base: properties.base / SYMBOL_SCALE, top: properties.height / SYMBOL_SCALE, color: properties.color, part: properties.part,
+  }))
+}
+
 export function vehicleIsBoarding(vehicle: Pick<Vehicle, 'dwelling' | 'signalLost'>) {
   return Boolean(vehicle.dwelling && !vehicle.signalLost)
 }

@@ -30,6 +30,20 @@ npm test
 - GTFS-RT véhicules: https://proxy.transport.data.gouv.fr/resource/setram-lemans-gtfs-rt-vehicle-position
 - Jeu de données SETRAM: https://transport.data.gouv.fr/datasets/gtfs-du-reseau-des-transports-bus-et-tramway-setram-circulant-sur-le-territoire-le-mans-metropole
 
-## Bâtiments de la vue conducteur
+## Vue conducteur
 
-`public/batiments` vient de la BD TOPO de l’IGN (Licence Ouverte 2.0) : emprise, hauteur, étages et matériaux. Les matériaux absents sont repris des bâtiments voisins ; fenêtres, portes et volets sont dessinés. Pour mettre à jour, voir l’en-tête de `scripts/fetch-buildings.mjs`.
+La cabine est une scène WebGL à part (`src/cab`), sans la carte dessous. Elle lit `public/batiments` et `public/rues`, un fichier par carré d’environ 1,1 km, chargés seulement en cabine.
+
+- **IGN BD TOPO** (Licence Ouverte 2.0) : bâtiments, rues, eau, zones de végétation.
+- **© OpenStreetMap** (ODbL) : revêtement des voies de tram, arbres isolés, passages piétons, abris. `public/rues` en est dérivé et suit la même licence.
+- **Dessiné, faute de données :** fenêtres, portes et volets, trottoirs, lampadaires, poteaux de caténaire, arbres dans les zones de végétation. Les matériaux absents sont repris des bâtiments voisins.
+
+Pour mettre à jour, avec un dossier de travail `<travail>` :
+
+```sh
+npm run build && node scripts/fetch-ign.mjs dist <travail>
+curl -o sarthe.osm.pbf https://download.openstreetmap.fr/extracts/europe/france/pays_de_la_loire/sarthe-latest.osm.pbf
+node scripts/read-osm.mjs sarthe.osm.pbf <travail>/osm.json
+node scripts/buildings.mjs <travail>/traces.json <travail>/proches.json public/batiments
+node scripts/streets.mjs <travail> public/rues
+```
