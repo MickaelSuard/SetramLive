@@ -25,14 +25,17 @@ export type Road = {
 export type Surface = 'concrete' | 'grass' | 'paving' | 'gravel'
 export const SURFACES: Surface[] = ['concrete', 'grass', 'paving', 'gravel']
 export type Track = { points: LatLng[]; surface: Surface }
-export type Area = { ring: LatLng[]; water: boolean }
-export type Tree = LatLng & { height: number; kind: 'broad' | 'conifer' | 'bush' }
+export type Area = { ring: LatLng[] }
+/** Measured from above: metres to the top, and from the trunk to the edge of the crown. */
+export type Tree = LatLng & { height: number; reach: number; kind: 'broad' | 'conifer' | 'bush' }
 const TREES: Array<Tree['kind']> = ['broad', 'conifer', 'bush']
+/** A bridge over the street, with the height of its surface above the sea. */
+export type Deck = { points: Array<LatLng & { z: number }>; width: number }
 /** `angle` is the direction of the street, in radians from the east. */
 export type Crossing = LatLng & { angle: number; width: number }
-export type Streets = { roads: Road[]; tracks: Track[]; areas: Area[]; trees: Tree[]; crossings: Crossing[]; density: Uint8Array }
+export type Streets = { roads: Road[]; tracks: Track[]; areas: Area[]; trees: Tree[]; crossings: Crossing[]; decks: Deck[]; density: Uint8Array }
 
-export function encodeStreets({ roads, tracks, areas, trees, crossings, density }: Streets, i: number, j: number) {
+export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, density }: Streets, i: number, j: number) {
   const bytes: number[] = []
   const u8 = (value: number) => bytes.push(Math.max(0, Math.min(255, Math.round(value))))
   const u16 = (value: number) => { const v = Math.max(0, Math.min(65_535, Math.round(value))); bytes.push(v >> 8, v & 255) }
@@ -45,11 +48,13 @@ export function encodeStreets({ roads, tracks, areas, trees, crossings, density 
   u16(tracks.length)
   for (const { points, surface } of tracks) { u8(SURFACES.indexOf(surface)); u8(points.length); points.forEach(place) }
   u16(areas.length)
-  for (const { ring, water } of areas) { u8(Number(water)); u16(ring.length); ring.forEach(place) }
+  for (const { ring } of areas) { u16(ring.length); ring.forEach(place) }
   u16(trees.length)
-  for (const tree of trees) { u8(Math.min(63, tree.height * 2) << 2 | TREES.indexOf(tree.kind)); place(tree) }
+  for (const tree of trees) { u8(Math.min(63, Math.round(tree.height * 2)) << 2 | TREES.indexOf(tree.kind)); u8(tree.reach * 10); place(tree) }
   u16(crossings.length)
   for (const crossing of crossings) { u8((crossing.angle % Math.PI + Math.PI) % Math.PI / Math.PI * 255); u8(crossing.width * 10); place(crossing) }
+  u16(decks.length)
+  for (const { points, width } of decks) { u8(width * 10); u8(points.length); for (const p of points) { place(p); u16((p.z + 100) * 50) } }
   density.forEach(u8)
   return new Uint8Array(bytes)
 }
@@ -66,9 +71,10 @@ export function decodeStreets(buffer: ArrayBuffer, i: number, j: number): Street
       return { width, lanes: flags >> 5, oneway: Boolean(flags & 1), urban: Boolean(flags & 2), path: Boolean(flags & 4), starts: Boolean(flags & 8), ends: Boolean(flags & 16), points: several(u8(), place) }
     }),
     tracks: several(u16(), () => ({ surface: SURFACES[u8()], points: several(u8(), place) })),
-    areas: several(u16(), () => ({ water: Boolean(u8()), ring: several(u16(), place) })),
-    trees: several(u16(), () => { const tree = u8(); return { height: (tree >> 2) / 2, kind: TREES[tree & 3], ...place() } }),
+    areas: several(u16(), () => ({ ring: several(u16(), place) })),
+    trees: several(u16(), () => { const tree = u8(); return { height: (tree >> 2) / 2, kind: TREES[tree & 3], reach: u8() / 10, ...place() } }),
     crossings: several(u16(), () => ({ angle: u8() / 255 * Math.PI, width: u8() / 10, ...place() })),
+    decks: several(u16(), () => ({ width: u8() / 10, points: several(u8(), () => ({ ...place(), z: u16() / 50 - 100 })) })),
     density: new Uint8Array(several((DENSITY + 1) ** 2, u8)),
   }
 }
@@ -81,21 +87,23 @@ export function cellMetres(i: number, j: number) {
 }
 
 /** What the ground is made of; the shader draws each kind. */
-export const GROUND = { base: 0, grass: 1, water: 2, pavement: 3, path: 4, kerb: 5, asphalt: 6, marking: 7, track: 8, rail: 12, zebra: 13 } as const
-/** Painted one over the other for the whole view, without depth: streets that meet blend into one another. */
-export const GROUND_PASSES = 8
-export const GROUND_STRIDE = 20
+export const GROUND = { water: 2, pavement: 3, path: 4, kerb: 5, asphalt: 6, marking: 7, track: 8, rail: 12, zebra: 13 } as const
+/** Painted one over the other for the whole view, just above the land: streets that meet blend into one another. */
+export const GROUND_PASSES = 7
+export const GROUND_STRIDE = 24
+/** Metres between two heights along a street, as in the relief itself. */
+const STEP = 5
 const PAVEMENT = 2.3
 const KERB = .2
 
-/** Layout: x, y, metres along, metres across (4 floats), then kind, half-width in tenths of a metre, detail, seed (4 bytes). */
-export function groundMesh({ roads, tracks, areas, crossings, density }: Streets, i: number, j: number) {
+/** Layout: x, y, height, metres along, metres across (5 floats), then kind, half-width in tenths of a metre, detail, seed (4 bytes). */
+export function groundMesh({ roads, tracks, areas, crossings }: Streets, i: number, j: number, level: (x: number, y: number) => number = () => 0) {
   const metres = cellMetres(i, j)
   const size = metres({ lat: (i + 1) * CELL.lat, lng: (j + 1) * CELL.lng })
   const passes: number[][][] = Array.from({ length: GROUND_PASSES }, () => Array.from({ length: BLOCKS * BLOCKS }, () => []))
   let block = 0
   const settle = ([x, y]: Point) => { block = [y / size[1], x / size[0]].reduce((sum, t) => sum * BLOCKS + Math.max(0, Math.min(BLOCKS - 1, Math.floor(t * BLOCKS))), 0) }
-  const add = (pass: number, x: number, y: number, u: number, v: number, kind: number, half: number, detail = 0, seed = 0) => { passes[pass][block].push(x, y, u, v, kind, half, detail, seed) }
+  const add = (pass: number, x: number, y: number, u: number, v: number, kind: number, half: number, detail = 0, seed = 0) => { passes[pass][block].push(x, y, level(x, y), u, v, kind, half, detail, seed) }
 
   function ribbon(pass: number, points: Point[], half: number, kind: number, { round = false, detail = 0, seed = 0, from = 0, to = Infinity } = {}) {
     const line = points.filter((p, k) => !k || Math.hypot(p[0] - points[k - 1][0], p[1] - points[k - 1][1]) > .05)
@@ -115,7 +123,11 @@ export function groundMesh({ roads, tracks, areas, crossings, density }: Streets
           const x = line[k][0] + (line[k + 1][0] - line[k][0]) * t, y = line[k][1] + (line[k + 1][1] - line[k][1]) * t
           add(pass, x + (sides[k][0] * (1 - t) + sides[k + 1][0] * t) * half * side, y + (sides[k][1] * (1 - t) + sides[k + 1][1] * t) * half * side, along + length * t, half * side, kind, half * 10, detail, seed)
         }
-        at(start, -1); at(end, -1); at(end, 1); at(start, -1); at(end, 1); at(start, 1)
+        const steps = Math.max(1, Math.ceil(length * (end - start) / STEP)), edges = half > 1 ? [-1, 0, 1] : [-1, 1]
+        for (let n = 0; n < steps; n++) for (let e = 1; e < edges.length; e++) {
+          const a = start + (end - start) * n / steps, b = start + (end - start) * (n + 1) / steps, l = edges[e - 1], r = edges[e]
+          at(a, l); at(b, l); at(b, r); at(a, l); at(b, r); at(a, r)
+        }
       }
       along += length
     }
@@ -127,34 +139,39 @@ export function groundMesh({ roads, tracks, areas, crossings, density }: Streets
   }
   const lengthOf = (points: Point[]) => points.reduce((sum, p, k) => k ? sum + Math.hypot(p[0] - points[k - 1][0], p[1] - points[k - 1][1]) : 0, 0)
 
-  for (let y = 0; y < DENSITY; y++) for (let x = 0; x < DENSITY; x++) for (const [a, b] of [[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]]) {
-    const px = (x + a) / DENSITY * size[0], py = (y + b) / DENSITY * size[1]
-    if (!a && !b) settle([px, py])
-    add(0, px, py, px, py, GROUND.base, 0, density[(y + b) * (DENSITY + 1) + x + a])
+  /** Large triangles are cut until they can follow the land. */
+  const drape = (a: Point, b: Point, c: Point) => {
+    const ab = Math.hypot(b[0] - a[0], b[1] - a[1]), bc = Math.hypot(c[0] - b[0], c[1] - b[1]), ca = Math.hypot(a[0] - c[0], a[1] - c[1]), most = Math.max(ab, bc, ca)
+    if (most > 18) {
+      const [p, q, r] = most === ab ? [a, b, c] : most === bc ? [b, c, a] : [c, a, b], m: Point = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
+      drape(p, m, r); drape(m, q, r)
+      return
+    }
+    settle(a)
+    for (const [x, y] of [a, b, c]) add(0, x, y, x, y, GROUND.water, 0)
   }
-  for (const { ring, water } of areas) {
-    const flat = ring.map(metres)
-    settle(flat[0])
-    for (const index of earcut(flat.flat())) add(1, flat[index][0], flat[index][1], flat[index][0], flat[index][1], water ? GROUND.water : GROUND.grass, 0)
+  for (const { ring } of areas) {
+    const flat = ring.map(metres), index = earcut(flat.flat())
+    for (let k = 0; k < index.length; k += 3) drape(flat[index[k]], flat[index[k + 1]], flat[index[k + 2]])
   }
   roads.forEach(({ points, width, lanes, oneway, urban, path, starts, ends }, seed) => {
     const line = points.map(metres), half = width / 2
     settle(line[line.length >> 1])
-    if (path) { ribbon(2, line, half, GROUND.path, { round: true, detail: Number(urban), seed }); return }
+    if (path) { ribbon(1, line, half, GROUND.path, { round: true, detail: Number(urban), seed }); return }
     if (urban) {
-      ribbon(2, line, half + PAVEMENT, GROUND.pavement, { round: true, seed })
-      ribbon(4, line, half + KERB, GROUND.kerb, { round: true, seed })
+      ribbon(1, line, half + PAVEMENT, GROUND.pavement, { round: true, seed })
+      ribbon(3, line, half + KERB, GROUND.kerb, { round: true, seed })
     }
-    ribbon(5, line, half, GROUND.asphalt, { round: true, detail: Number(urban), seed })
+    ribbon(4, line, half, GROUND.asphalt, { round: true, detail: Number(urban), seed })
     // Lines stop before a junction, as painted ones do.
     const length = lengthOf(line), gap = 6
-    if (width >= 5 && (!oneway || lanes > 1)) ribbon(6, line, half, GROUND.marking, { detail: Number(oneway) | Number(width >= 6.5) << 1 | Number(!urban) << 2, seed, from: starts ? gap : 0, to: length - (ends ? gap : 0) })
+    if (width >= 5 && (!oneway || lanes > 1)) ribbon(5, line, half, GROUND.marking, { detail: Number(oneway) | Number(width >= 6.5) << 1 | Number(!urban) << 2, seed, from: starts ? gap : 0, to: length - (ends ? gap : 0) })
   })
   tracks.forEach(({ points, surface }, seed) => {
     const line = points.map(metres)
     settle(line[line.length >> 1])
-    ribbon(3, line, 1.55, GROUND.track + SURFACES.indexOf(surface), { seed })
-    for (const rail of [-1, 1]) ribbon(7, line.map((p, k): Point => {
+    ribbon(2, line, 1.55, GROUND.track + SURFACES.indexOf(surface), { seed })
+    for (const rail of [-1, 1]) ribbon(6, line.map((p, k): Point => {
       const a = line[Math.max(0, k - 1)], b = line[Math.min(line.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1
       return [p[0] - (b[1] - a[1]) / l * .75 * rail, p[1] + (b[0] - a[0]) / l * .75 * rail]
     }), .11, GROUND.rail)
@@ -162,18 +179,18 @@ export function groundMesh({ roads, tracks, areas, crossings, density }: Streets
   for (const crossing of crossings) {
     settle(metres(crossing))
     const [x, y] = metres(crossing), c = Math.cos(crossing.angle), s = Math.sin(crossing.angle), half = crossing.width / 2
-    const at = (u: number, v: number) => add(6, x + c * u - s * v, y + s * u + c * v, u, v, GROUND.zebra, half * 10)
-    at(-1.6, -half); at(1.6, -half); at(1.6, half); at(-1.6, -half); at(1.6, half); at(-1.6, half)
+    const at = (u: number, v: number) => add(5, x + c * u - s * v, y + s * u + c * v, u, v, GROUND.zebra, half * 10)
+    for (const [from, to] of [[-half, 0], [0, half]]) { at(-1.6, from); at(1.6, from); at(1.6, to); at(-1.6, from); at(1.6, to); at(-1.6, to) }
   }
 
-  const count = passes.flat().reduce((sum, list) => sum + list.length / 8, 0), data = new DataView(new ArrayBuffer(count * GROUND_STRIDE)), ranges: Block[][] = []
+  const count = passes.flat().reduce((sum, list) => sum + list.length / 9, 0), data = new DataView(new ArrayBuffer(count * GROUND_STRIDE)), ranges: Block[][] = []
   let vertex = 0
   for (const lists of passes) ranges.push(lists.filter((list) => list.length).map((pass) => {
     const from = vertex, box = [Infinity, Infinity, -Infinity, -Infinity]
-    for (let k = 0; k < pass.length; k += 8, vertex++) {
+    for (let k = 0; k < pass.length; k += 9, vertex++) {
       box[0] = Math.min(box[0], pass[k]); box[1] = Math.min(box[1], pass[k + 1]); box[2] = Math.max(box[2], pass[k]); box[3] = Math.max(box[3], pass[k + 1])
-      for (let f = 0; f < 4; f++) data.setFloat32(vertex * GROUND_STRIDE + f * 4, pass[k + f], true)
-      for (let f = 0; f < 4; f++) data.setUint8(vertex * GROUND_STRIDE + 16 + f, Math.max(0, Math.min(255, Math.round(pass[k + 4 + f]))) & 255)
+      for (let f = 0; f < 5; f++) data.setFloat32(vertex * GROUND_STRIDE + f * 4, pass[k + f], true)
+      for (let f = 0; f < 4; f++) data.setUint8(vertex * GROUND_STRIDE + 20 + f, Math.max(0, Math.min(255, Math.round(pass[k + 5 + f]))) & 255)
     }
     return { from, count: vertex - from, x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2, reach: Math.hypot(box[2] - box[0], box[3] - box[1]) / 2 }
   }))

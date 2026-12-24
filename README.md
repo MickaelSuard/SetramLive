@@ -32,18 +32,22 @@ npm test
 
 ## Vue conducteur
 
-La cabine est une scène WebGL à part (`src/cab`), sans la carte dessous. Elle lit `public/batiments` et `public/rues`, un fichier par carré d’environ 1,1 km, chargés seulement en cabine.
+La cabine est une scène WebGL à part (`src/cab`), sans la carte dessous. Elle lit `public/rues`, `public/batiments`, `public/relief` et `public/sol`, un fichier par carré d’environ 1,1 km, chargés seulement en cabine. Si leur format change, augmenter `EDITION` dans `src/workers/cabWorker.ts`.
 
-- **IGN BD TOPO** (Licence Ouverte 2.0) : bâtiments, rues, eau, zones de végétation.
-- **© OpenStreetMap** (ODbL) : revêtement des voies de tram, arbres isolés, passages piétons, abris. `public/rues` en est dérivé et suit la même licence.
-- **Dessiné, faute de données :** fenêtres, portes et volets, trottoirs, lampadaires, poteaux de caténaire, arbres dans les zones de végétation. Les matériaux absents sont repris des bâtiments voisins.
+- **IGN** (Licence Ouverte 2.0) : relief et arbres (LiDAR HD), rues, ponts, eau et bâtiments (BD TOPO), couleur du sol et des toits (photo aérienne), couleur des façades (photos de rue à 360° publiées sur Panoramax).
+- **© OpenStreetMap** (ODbL) : revêtement des voies de tram, passages piétons, abris. `public/rues` en est dérivé et suit la même licence.
+- **Dessiné, faute de données :** fenêtres, portes, volets et vitrines, trottoirs, lampadaires, poteaux de caténaire. Une façade qu’aucune photo ne montre prend la couleur d’une voisine.
 
-Pour mettre à jour, avec un dossier de travail `<travail>` :
+Pour mettre à jour, avec un dossier de travail `<travail>` et `ffmpeg` installé :
 
 ```sh
 npm run build && node scripts/fetch-ign.mjs dist <travail>
 curl -o sarthe.osm.pbf https://download.openstreetmap.fr/extracts/europe/france/pays_de_la_loire/sarthe-latest.osm.pbf
 node scripts/read-osm.mjs sarthe.osm.pbf <travail>/osm.json
-node scripts/buildings.mjs <travail>/traces.json <travail>/proches.json public/batiments
-node scripts/streets.mjs <travail> public/rues
+node scripts/survey.mjs <travail> public      # relief, sol, arbres, toits
+node scripts/facades.mjs <travail>            # environ 30 min, une requête à la fois
+node scripts/streets.mjs <travail> public/relief public/rues
+node scripts/buildings.mjs <travail> public/relief public/batiments
 ```
+
+`survey.mjs` mesure les carrés déjà présents dans `public/rues` : si `streets.mjs` en ajoute, relancer les deux.

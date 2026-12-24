@@ -4,50 +4,58 @@ import { CELL, cellsAround, STRIDE } from '../utils/buildings'
 import type { Block } from '../utils/buildings'
 import { AHEAD, cabAngle, glide } from '../utils/cabCamera'
 import type { CabView, Look } from '../utils/cabCamera'
+import { heightAt, LAND_STRIDE, landIndex } from '../utils/relief'
 import { cellMetres, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth } from '../utils/streets'
 import type { Point, Street, Tree } from '../utils/streets'
 import { driverPose, vehicleKind, vehicleSolids } from '../utils/vehicleModels'
 import type { CabTile } from '../workers/cabWorker'
-import { axes, gaze, moved, multiply, perspective, placed, sunlight } from './math'
+import { aimed, axes, gaze, moved, multiply, perspective, pitched, placed, sunlight, undone } from './math'
 import type { Matrix } from './math'
-import { busCab, busStop, lamp, Paint, PAINT_STRIDE, platform, tramCab, trees, vehicleMesh, wirePole } from './models'
+import { busCab, busStop, deck, lamp, Paint, PAINT_STRIDE, platform, tramCab, trees, vehicleMesh, wirePole } from './models'
 import type { Cab, Mesh, Spot } from './models'
 import { servicePicture, speedPicture, stopPicture } from './pictures'
 import type { Dash } from './pictures'
-import { BUILDING_SHADER, DEPTH_SHADER, GROUND_SHADER, PAINT_SHADER, PANEL_SHADER, SKY, TREE_SHADER } from './shaders'
+import { BUILDING_SHADER, DEPTH_SHADER, GROUND_SHADER, LAND_SHADER, PAINT_SHADER, PANEL_SHADER, SKY, TREE_SHADER } from './shaders'
 
 /** Metres. What the haze leaves visible, what is kept loaded, and where trees, poles and stops are drawn. */
 const SIGHT = 480
 const KEEP = 1_300
 const DETAIL = 230
 /** Beyond this, a tree is a few leaves on a stick. */
-const CLOSE = 60
+const CLOSE = 45
+/** In a wood, the nearest trees hide the others. */
+const MOST_TREES = 700
 /** The street furniture and the shadows are prepared again after this much travel. */
 const REFRESH = 22
 const SHADOW = { size: 2_048, half: 120, depth: 240 }
 
 type Part = { array: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
 type Track = { line: Point[] }
-type Tile = { key: string; corner: LatLng; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; streets: Street[]; tracks: Track[]; trees: Tree[]; at: (place: LatLng) => Point }
+type Tile = { key: string; corner: LatLng; size: Point; land?: Part; heights?: Float32Array; photo?: WebGLTexture; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; streets: Street[]; tracks: Track[]; trees: Tree[]; decks: CabTile['decks']; at: (place: LatLng) => Point }
 type Program = { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null }
+/** Height under a vehicle, and how much it climbs, in radians. */
+type Footing = { z: number; slope: number }
 type Label = { texture: WebGLTexture; spot: Spot; chosen: boolean }
-type Neighbour = { vehicle: AnimatedVehicle; view?: CabView; shift: number }
+type Neighbour = { vehicle: AnimatedVehicle; view?: CabView; shift: number; footing: Footing }
 export type CabState = { vehicles: readonly AnimatedVehicle[]; id: string; late?: number; time: string }
 
-const ATTRIBUTES = ['a_pos', 'a_normal', 'a_colour', 'a_uv', 'a_params', 'a_kind', 'a_tree']
+const ATTRIBUTES = ['a_pos', 'a_normal', 'a_colour', 'a_uv', 'a_params', 'a_kind', 'a_tree', 'a_crown']
 const RADIAN = Math.PI / 180
 
 /** The street as the driver sees it, and the cab around. Draws only when something has changed. */
 export class CabScene {
   private gl: WebGL2RenderingContext
-  private programs: Record<'sky' | 'ground' | 'walls' | 'paint' | 'trees' | 'panel' | 'depth', Program>
+  private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'paint' | 'trees' | 'panel' | 'depth', Program>
   private canvas: HTMLCanvasElement
   private network?: StaticNetwork
   private onReady: () => void
   private tiles = new Map<string, Tile | 'coming' | 'none'>()
+  private loaded: Tile[] = []
+  private squares = landIndex()
+  private mesh: WebGLBuffer
   private stop = new AbortController()
   private worker = new Worker(new URL('../workers/cabWorker.ts', import.meta.url), { type: 'module' })
-  /** Street furniture pictures use the second texture unit; the first one always holds the shadows. */
+  /** Street furniture pictures use the second texture unit and the ground the third one; the first always holds the shadows. */
   private blank: WebGLTexture
   private raf = 0
   private previous = 0
@@ -55,6 +63,7 @@ export class CabScene {
   private next?: string
   private view?: CabView
   private shift?: number
+  private footing?: Footing
   private head: Look = AHEAD
   private drawn = ''
   private version = 0
@@ -66,6 +75,8 @@ export class CabScene {
   private dash = ''
   private steering = 0
   private props?: Part
+  /** Overhead wires come last in the props: too thin for a clean shadow. */
+  private casting = 0
   private forests: Array<Part & { instances: WebGLBuffer; trees: number; index: number }> = []
   private labels: Label[] = []
   private names = new Map<string, WebGLTexture>()
@@ -98,8 +109,12 @@ export class CabScene {
       const places = new Map<string, WebGLUniformLocation | null>()
       return { program, at: (name) => { if (!places.has(name)) places.set(name, gl.getUniformLocation(program, name)); return places.get(name)! } }
     }
-    this.programs = { sky: compile(SKY), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), depth: compile(DEPTH_SHADER) }
+    this.programs = { sky: compile(SKY), land: compile(LAND_SHADER), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), depth: compile(DEPTH_SHADER) }
     this.bare = gl.createVertexArray()
+    this.mesh = gl.createBuffer()
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.mesh)
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, this.squares.index, gl.STATIC_DRAW)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null)
     const texture = gl.createTexture(), frame = gl.createFramebuffer()
     gl.bindTexture(gl.TEXTURE_2D, texture)
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW.size, SHADOW.size)
@@ -108,15 +123,17 @@ export class CabScene {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, texture, 0)
     gl.drawBuffers([gl.NONE])
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-    this.shadow = { frame, texture, sun: sunlight(0, 0, SHADOW.half, SHADOW.depth) }
+    this.shadow = { frame, texture, sun: sunlight(0, 0, 0, SHADOW.half, SHADOW.depth) }
     const models = trees()
     this.forests = [models.broad, models.conifer, models.bush, models.far].map((mesh, index) => {
       const part = this.painted(mesh), instances = gl.createBuffer()
       gl.bindVertexArray(part.array)
       gl.bindBuffer(gl.ARRAY_BUFFER, instances)
-      gl.enableVertexAttribArray(6)
-      gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 16, 0)
-      gl.vertexAttribDivisor(6, 1)
+      for (const [place, size, offset] of [[6, 4, 0], [7, 2, 16]]) {
+        gl.enableVertexAttribArray(place)
+        gl.vertexAttribPointer(place, size, gl.FLOAT, false, 24, offset)
+        gl.vertexAttribDivisor(place, 1)
+      }
       gl.bindVertexArray(null)
       return { ...part, instances, trees: 0, index }
     })
@@ -169,16 +186,52 @@ export class CabScene {
     return texture
   }
 
-  private ready() { return [...this.tiles.values()].filter((tile): tile is Tile => typeof tile === 'object') }
+  private settle() { this.loaded = [...this.tiles.values()].filter((tile): tile is Tile => typeof tile === 'object'); this.stale = true; this.version++ }
 
-  private receive({ key, ground, walls, streets, tracks, trees }: CabTile) {
-    if (this.tiles.get(key) !== 'coming') return
+  /** Metres above the sea, at metres from the anchor. */
+  private level(x: number, y: number) {
+    for (const { corner, size, heights } of this.loaded) {
+      if (!heights) continue
+      const [cx, cy] = this.around(corner), u = (x - cx) / size[0], v = (y - cy) / size[1]
+      if (u >= -.001 && u <= 1.001 && v >= -.001 && v <= 1.001) return heightAt(heights, u, v)
+    }
+    return undefined
+  }
+  private stand(x: number, y: number, heading: number, front: number, back: number): Footing | undefined {
+    const s = Math.sin(heading), c = Math.cos(heading), a = this.level(x + s * front, y + c * front), b = this.level(x - s * back, y - c * back), here = this.level(x, y)
+    return a === undefined || b === undefined || here === undefined ? undefined : { z: here, slope: Math.atan2(a - b, front + back) }
+  }
+  /** Springs soften the breaks in the slope. */
+  private ride(old: Footing | undefined, next: Footing | undefined, elapsed: number): Footing | undefined {
+    if (!old || !next || Math.abs(old.z - next.z) > 4) return next ?? old
+    return { z: old.z + (next.z - old.z) * -Math.expm1(-elapsed / 180), slope: old.slope + (next.slope - old.slope) * -Math.expm1(-elapsed / 450) }
+  }
+
+  private aerial(source: ImageBitmap) {
+    const gl = this.gl, texture = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
+    gl.generateMipmap(gl.TEXTURE_2D)
+    for (const [name, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, name, value)
+    source.close()
+    return texture
+  }
+  private laid(data: Uint8Array) {
+    const gl = this.gl, part = this.upload(data, 0, LAND_STRIDE, [[0, 3, gl.FLOAT, false, 0], [1, 4, gl.BYTE, true, 12]])
+    gl.bindVertexArray(part.array)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.mesh)
+    gl.bindVertexArray(null)
+    return part
+  }
+
+  private receive({ key, size, ground, walls, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
+    if (this.tiles.get(key) !== 'coming') { photo?.close(); return }
     const { FLOAT, BYTE, UNSIGNED_BYTE } = this.gl, [i, j] = key.split('_').map(Number)
-    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), streets, tracks, trees,
-      ground: ground && { ...this.upload(ground.data, ground.count, GROUND_STRIDE, [[0, 2, FLOAT, false, 0], [3, 2, FLOAT, false, 8], [5, 4, UNSIGNED_BYTE, false, 16]]), ranges: ground.ranges },
+    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, heights, land: land && this.laid(land), photo: photo && this.aerial(photo),
+      ground: ground && { ...this.upload(ground.data, ground.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]), ranges: ground.ranges },
       walls: walls && { ...this.upload(walls.data, walls.count, STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [1, 4, BYTE, true, 20], [2, 4, UNSIGNED_BYTE, true, 24], [4, 4, UNSIGNED_BYTE, false, 28]]), blocks: walls.blocks } })
-    this.stale = true
-    this.version++
+    this.settle()
   }
 
   private fetchAround(place: LatLng) {
@@ -187,12 +240,13 @@ export class CabScene {
     if (!this.announced && cellsAround(place, 60).every(([i, j]) => { const tile = this.tiles.get(`${i}_${j}`); return tile && tile !== 'coming' })) { this.announced = true; this.onReady() }
     if (this.tiles.size <= 6) return
     const kept = new Set(cellsAround(place, KEEP).map(([i, j]) => `${i}_${j}`))
-    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') { this.free(tile.ground); this.free(tile.walls) } this.tiles.delete(key) }
+    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') { this.free(tile.ground); this.free(tile.walls); this.free(tile.land); if (tile.photo) this.gl.deleteTexture(tile.photo) } this.tiles.delete(key) }
+    if (this.loaded.some(({ key }) => !kept.has(key))) this.settle()
   }
 
   /** Distance to the right that puts a bus in its lane, at a place on its published route. */
   private lane(place: LatLng, bearing: number) {
-    for (const tile of this.ready()) {
+    for (const tile of this.loaded) {
       const { lat, lng } = tile.corner
       if (place.lat < lat || place.lat >= lat + CELL.lat || place.lng < lng || place.lng >= lng + CELL.lng) continue
       return laneShift(tile.streets, tile.at(place), bearing * RADIAN)
@@ -211,7 +265,8 @@ export class CabScene {
     const gl = this.gl
     this.anchor = place
     this.stale = false
-    const tiles = this.ready(), paint = new Paint()
+    const tiles = this.loaded, paint = new Paint(), foot = this.level(0, 0) ?? this.footing?.z ?? 0, level = (x: number, y: number) => this.level(x, y) ?? foot
+    this.shadow.sun = sunlight(0, 0, foot, SHADOW.half, SHADOW.depth)
     const near = tiles.flatMap((tile) => { const [x, y] = this.corner(tile); return tile.streets.filter(({ line }) => line.some((p) => Math.abs(p[0] + x) < DETAIL + 60 && Math.abs(p[1] + y) < DETAIL + 60)).map((street) => ({ ...street, line: street.line.map((p): Point => [p[0] + x, p[1] + y]) })) })
     const rails = tiles.flatMap((tile) => { const [x, y] = this.corner(tile); return tile.tracks.map(({ line }) => ({ line: line.map((p): Point => [p[0] + x, p[1] + y]) })) })
     this.labels = []
@@ -224,7 +279,8 @@ export class CabScene {
       if (Math.hypot(...p) > DETAIL) continue
       const chosen = stop.id === this.next, tram = stop.transportTypes.includes('Tram')
       const { x, y, towards } = (tram ? platformBerth(lines, p) : kerbBerth(near, p, heading)) ?? { x: p[0], y: p[1], towards: heading - Math.PI / 2 }
-      paint.from(x, y, 0, towards)
+      const ground = level(x, y), run = tram ? 15 : 2, lean = (level(x + Math.cos(towards) * run, y - Math.sin(towards) * run) - level(x - Math.cos(towards) * run, y + Math.sin(towards) * run)) / run / 2
+      paint.from(x, y, ground, towards, lean)
       if (tram) {
         // A platform stops where a street crosses.
         const reach = [-1, 1].map((side) => {
@@ -236,18 +292,22 @@ export class CabScene {
       }
       else busStop(paint, this.sheltered.has(stop.id), chosen)
       taken.push({ x: x - Math.sin(towards) * 1.5, y: y - Math.cos(towards) * 1.5, dx: Math.cos(towards), dy: -Math.sin(towards), long: tram ? 18 : 4, deep: tram ? 3.4 : 3 })
-      this.labels.push({ texture: this.nameOf(stop, chosen), spot: [x - Math.sin(towards) * (tram ? 1.9 : 0), y - Math.cos(towards) * (tram ? 1.9 : 0), tram ? 3.5 : 3.05], chosen })
+      this.labels.push({ texture: this.nameOf(stop, chosen), spot: [x - Math.sin(towards) * (tram ? 1.9 : 0), y - Math.cos(towards) * (tram ? 1.9 : 0), ground + (tram ? 3.5 : 3.05)], chosen })
     }
     const free = (x: number, y: number) => taken.every((t) => Math.abs((x - t.x) * t.dx + (y - t.y) * t.dy) > t.long || Math.abs((x - t.x) * t.dy - (y - t.y) * t.dx) > t.deep)
 
-    const lists: number[][] = [[], [], [], []], kinds: Array<Tree['kind']> = ['broad', 'conifer', 'bush']
+    const lists: number[][] = [[], [], [], []], kinds: Array<Tree['kind']> = ['broad', 'conifer', 'bush'], grown: Array<{ x: number; y: number; far: number; tree: Tree }> = []
     for (const tile of tiles) for (const tree of tile.trees) {
-      const [x, y] = this.around(tree)
-      const reach = tree.kind === 'bush' ? DETAIL * .5 : DETAIL
-      if (Math.hypot(x, y) < reach && free(x, y)) lists[tree.kind === 'broad' && Math.hypot(x, y) > CLOSE ? 3 : kinds.indexOf(tree.kind)].push(x, y, tree.height, (tree.lat * 9e4 + tree.lng * 7e4) % 6.283)
+      const [x, y] = this.around(tree), far = Math.hypot(x, y)
+      if (far < (tree.kind === 'bush' ? DETAIL * .5 : DETAIL) && free(x, y)) grown.push({ x, y, far, tree })
     }
+    if (grown.length > MOST_TREES) { grown.sort((a, b) => a.far - a.tree.height * 4 - b.far + b.tree.height * 4); grown.length = MOST_TREES }
+    // Only the first few deserve all their leaves.
+    const close = Math.min(CLOSE, grown.map(({ far }) => far).sort((a, b) => a - b)[30] ?? CLOSE)
+    // The model crowns are a third as wide as the tree is tall; real ones are what was measured.
+    for (const { x, y, far, tree } of grown) lists[tree.kind === 'broad' && far > close ? 3 : kinds.indexOf(tree.kind)].push(x, y, level(x, y) - .1, tree.height, Math.max(tree.height * .4, tree.reach / (tree.kind === 'bush' ? .7 : tree.kind === 'conifer' ? .24 : .32)), (tree.lat * 9e4 + tree.lng * 7e4) % 6.283)
     this.forests.forEach((forest) => {
-      forest.trees = lists[forest.index].length / 4
+      forest.trees = lists[forest.index].length / 6
       gl.bindBuffer(gl.ARRAY_BUFFER, forest.instances)
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lists[forest.index]), gl.DYNAMIC_DRAW)
     })
@@ -261,28 +321,36 @@ export class CabScene {
           const t = (next - along) / length, dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length, out = (width / 2 + .7) * side
           const p: Point = [a[0] + (b[0] - a[0]) * t + dy * out, a[1] + (b[1] - a[1]) * t - dx * out]
           if (Math.hypot(...p) > DETAIL * .8 || !free(p[0], p[1]) || (nearestStreet(near.filter((street) => street.line !== line), p, 9)?.off ?? 9) < 6) continue
-          lamp(paint.from(p[0], p[1], 0, Math.atan2(-dy * side, dx * side)))
+          lamp(paint.from(p[0], p[1], level(...p), Math.atan2(-dy * side, dx * side)))
         }
         along += length
       }
     }
+    for (const tile of tiles) for (const { line, width } of tile.decks) {
+      const [x, y] = this.corner(tile), here = line.map((p): Spot => [p[0] + x, p[1] + y, p[2]])
+      if (here.some((p) => Math.hypot(p[0], p[1]) < DETAIL * 1.4)) deck(paint.from(), here, width)
+    }
+    const wires: Array<[Spot, Spot]> = []
     for (const { line } of rails) {
       let along = 0, next = 9
       for (let k = 1; k < line.length; k++) {
         const [a, b] = [line[k - 1], line[k]], length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, angle = Math.atan2(b[0] - a[0], b[1] - a[1])
         if (Math.min(Math.hypot(...a), Math.hypot(...b)) < DETAIL * .75) {
-          paint.from().tube([a[0], a[1], 5.75], [b[0], b[1], 5.75], .011, .011, 0x2c3236, 3)
-          paint.tube([a[0], a[1], 6.35], [b[0], b[1], 6.35], .011, .011, 0x2c3236, 3)
+          const low = level(...a), high = level(...b)
+          for (const up of [5.75, 6.35]) wires.push([[a[0], a[1], low + up], [b[0], b[1], high + up]])
           for (; next < along + length; next += 38) {
             const t = (next - along) / length, x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t
             const px = x + Math.cos(angle) * 2.6, py = y - Math.sin(angle) * 2.6
-            if (free(px, py)) wirePole(paint.from(px, py, 0, angle))
+            if (free(px, py)) wirePole(paint.from(px, py, level(x, y), angle))
           }
         }
         along += length
         next = Math.max(next, along - 38)
       }
     }
+    this.casting = paint.count
+    paint.from()
+    for (const [a, b] of wires) paint.tube(a, b, .011, .011, 0x2c3236, 3)
     this.free(this.props)
     this.props = paint.count ? this.painted(paint.mesh()) : undefined
     this.castShadows(tiles)
@@ -314,7 +382,7 @@ export class CabScene {
       for (const { from, count, x, y, reach } of tile.walls.blocks) if (Math.hypot(x + cx, y + cy) < reach + SHADOW.half * 1.7) gl.drawArrays(gl.TRIANGLES, from, count)
     }
     gl.uniformMatrix4fv(depth.at('u_matrix'), false, shadow.sun)
-    if (this.props) { gl.bindVertexArray(this.props.array); gl.drawArrays(gl.TRIANGLES, 0, this.props.count) }
+    if (this.props) { gl.bindVertexArray(this.props.array); gl.drawArrays(gl.TRIANGLES, 0, this.casting) }
     gl.uniform1f(depth.at('u_trees'), 1)
     for (const { array, count, trees } of this.forests) if (trees) { gl.bindVertexArray(array); gl.drawArraysInstanced(gl.TRIANGLES, 0, count, trees) }
     gl.disable(gl.POLYGON_OFFSET_FILL)
@@ -364,22 +432,27 @@ export class CabScene {
     const heading = view.bearing * RADIAN, { eye: seat } = this.cab!.model
     if (!this.anchor || this.stale || Math.hypot(...this.around(view)) > REFRESH) this.refresh({ lat: view.lat, lng: view.lng }, heading)
     const [x, y] = this.around(view), aside = this.shift + seat.aside
-    const eye: Spot = [x + Math.cos(heading) * aside, y - Math.sin(heading) * aside, seat.height]
+    // Under the wheels, not under the published route: beside it can be a bank or a wall.
+    this.footing = this.ride(this.footing, this.stand(x + Math.cos(heading) * this.shift, y - Math.sin(heading) * this.shift, heading, 1.5, bus ? 6 : 8), elapsed)
+    const { z, slope } = this.footing ?? { z: 0, slope: 0 }
+    const eye: Spot = [x + Math.cos(heading) * aside, y - Math.sin(heading) * aside, z + seat.height]
     for (const other of this.state!.vehicles) {
       if (other.id === vehicle.id || other.signalLost) continue
       const old = this.neighbours.get(other.id), [ox, oy] = this.around(other)
       if (Math.hypot(ox - eye[0], oy - eye[1]) > 320) { if (old) this.neighbours.delete(other.id); continue }
       const place = glide(old?.view, other, elapsed), side = vehicleKind(other) === 'bus' ? this.lane(place, place.bearing) : 0
-      this.neighbours.set(other.id, { vehicle: other, view: place, shift: old ? old.shift + (side - old.shift) * -Math.expm1(-elapsed / 900) : side })
+      const reach = vehicleKind(other) === 'tram' ? 9 : 4, angle = place.bearing * RADIAN, [px, py] = this.around(place), drift = old?.shift ?? side
+      const footing = this.ride(old?.footing, this.stand(px + Math.cos(angle) * drift, py - Math.sin(angle) * drift, angle, reach, reach), elapsed) ?? { z, slope: 0 }
+      this.neighbours.set(other.id, { vehicle: other, view: place, footing, shift: old ? old.shift + (side - old.shift) * -Math.expm1(-elapsed / 900) : side })
     }
     for (const id of this.neighbours.keys()) if (!this.state!.vehicles.some((other) => other.id === id)) this.neighbours.delete(id)
 
     const { clientWidth, clientHeight } = this.canvas
-    const key = `${eye.map((v) => v.toFixed(3))},${view.bearing.toFixed(2)},${this.head.yaw.toFixed(4)},${this.head.pitch.toFixed(4)},${this.version},${this.steering.toFixed(1)},${clientWidth},${clientHeight},${this.sharpness}`
+    const key = `${eye.map((v) => v.toFixed(3))},${slope.toFixed(4)},${view.bearing.toFixed(2)},${this.head.yaw.toFixed(4)},${this.head.pitch.toFixed(4)},${this.version},${this.steering.toFixed(1)},${clientWidth},${clientHeight},${this.sharpness}`
     if (key === this.drawn || !clientWidth || !clientHeight) { this.pace = { frames: 0, spent: 0 }; return }
     this.drawn = key
     this.keepPace(elapsed)
-    this.draw(eye, heading, clientWidth, clientHeight)
+    this.draw(eye, heading, slope, clientWidth, clientHeight)
   }
 
   /** Slow phones get fewer pixels rather than a jerky ride. */
@@ -392,10 +465,12 @@ export class CabScene {
     this.pace = { frames: 0, spent: 0 }
   }
 
-  private draw(eye: Spot, heading: number, width: number, height: number) {
+  private draw(eye: Spot, heading: number, slope: number, width: number, height: number) {
     const { gl, programs, shadow, canvas } = this, w = Math.round(width * this.sharpness), h = Math.round(height * this.sharpness)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
-    const angle = cabAngle(w / h), turn = heading + this.head.yaw, head = gaze(turn, this.head.pitch), { right, up, ahead } = axes(turn, this.head.pitch)
+    const angle = cabAngle(w / h), turn = heading + this.head.yaw
+    // The driver leans with the vehicle: the head turns within the cab, and the cab follows the slope.
+    const seat = pitched(0, 0, 0, heading, slope), head = multiply(gaze(this.head.yaw, this.head.pitch), undone(seat)), own = axes(this.head.yaw, this.head.pitch), [right, up, ahead] = [own.right, own.up, own.ahead].map((way) => aimed(seat, way))
     const outside = moved(multiply(perspective(angle, w / h, .35, 900), head), -eye[0], -eye[1], -eye[2])
     const start = ({ program, at }: Program) => { gl.useProgram(program); gl.uniform1i(at('u_shadow'), 0); gl.uniform3f(at('u_eye'), ...eye); gl.uniformMatrix4fv(at('u_matrix'), false, outside); gl.uniformMatrix4fv(at('u_sun'), false, shadow.sun) }
     const inTile = ({ at }: Program, tile: Tile) => {
@@ -406,16 +481,23 @@ export class CabScene {
     }
     /** Blocks that may be in view: near enough, and not wholly beside or behind. */
     const broad = Math.tan(angle / 2) * w / h, slant = Math.hypot(1, broad), sight = [Math.sin(turn), Math.cos(turn)]
-    const show = (blocks: Block[], tile: Tile) => {
+    const show = (blocks: Block[], tile: Tile, land = false) => {
       const [cx, cy] = this.corner(tile)
-      for (const { from, count, x, y, reach } of blocks) {
-        const dx = x + cx - eye[0], dy = y + cy - eye[1], ahead = dx * sight[0] + dy * sight[1], aside = Math.abs(dx * sight[1] - dy * sight[0])
+      for (const { from, count, x, y, reach: known } of blocks) {
+        const reach = land ? 170 : known
+        const dx = (land ? x * tile.size[0] : x) + cx - eye[0], dy = (land ? y * tile.size[1] : y) + cy - eye[1], ahead = dx * sight[0] + dy * sight[1], aside = Math.abs(dx * sight[1] - dy * sight[0])
         // Looking far up or down brings in what lies at the driver's feet.
         if (Math.hypot(dx, dy) - reach > SIGHT + 60 || Math.hypot(dx, dy) > reach + 40 && (aside - ahead * broad * 1.25) / slant > reach) continue
-        gl.drawArrays(gl.TRIANGLES, from, count)
+        if (land) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, from * 2)
+        else gl.drawArrays(gl.TRIANGLES, from, count)
       }
     }
-    const tiles = this.ready()
+    const tiles = this.loaded
+    const aerial = ({ at }: Program, { photo, size }: Tile) => {
+      gl.uniform1i(at('u_photo'), 2)
+      gl.uniform3f(at('u_cover'), size[0], size[1], photo ? 1 : 0)
+      gl.bindTexture(gl.TEXTURE_2D, photo ?? this.blank)
+    }
     gl.viewport(0, 0, w, h)
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, shadow.texture)
@@ -428,7 +510,7 @@ export class CabScene {
     // The cab first: it hides nearly half of the picture, which then costs nothing. It keeps the nearest depths to
     // itself, being within arm's reach, with the eyes at the origin.
     gl.depthRange(0, .05)
-    const inside = multiply(perspective(angle, w / h, .04, 24), head), { model, body, wheel, screens } = this.cab!, seat = placed(0, 0, 0, heading)
+    const inside = multiply(perspective(angle, w / h, .04, 24), head), { model, body, wheel, screens } = this.cab!
     const paint = (part: Part, place: Matrix) => { gl.uniformMatrix4fv(programs.paint.at('u_model'), false, place); gl.bindVertexArray(part.array); gl.drawArrays(gl.TRIANGLES, 0, part.count) }
     start(programs.paint)
     gl.uniformMatrix4fv(programs.paint.at('u_matrix'), false, inside)
@@ -456,18 +538,22 @@ export class CabScene {
     gl.depthRange(.05, 1)
     start(programs.walls)
     for (const tile of tiles) if (tile.walls) { inTile(programs.walls, tile); gl.bindVertexArray(tile.walls.array); show(tile.walls.blocks, tile) }
-    const neighbours = [...this.neighbours.values()].map(({ vehicle, view, shift }) => {
+    const neighbours = [...this.neighbours.values()]
+      .map(({ vehicle, view, shift, footing }) => {
       const [x, y] = this.around(view!), angle = view!.bearing * RADIAN
-      return { vehicle, x: x + Math.cos(angle) * shift, y: y - Math.sin(angle) * shift, angle, length: vehicleKind(vehicle) === 'tram' ? 29 : 12 }
+      return { vehicle, x: x + Math.cos(angle) * shift, y: y - Math.sin(angle) * shift, angle, ...footing, length: vehicleKind(vehicle) === 'tram' ? 29 : 12 }
     })
     start(programs.paint)
     gl.uniform1f(programs.paint.at('u_inside'), 0)
     if (this.props) paint(this.props, placed(0, 0, 0, 0))
-    for (const { vehicle, x, y, angle } of neighbours) paint(this.model(vehicle), placed(x, y, 0, angle))
+    for (const { vehicle, x, y, z, angle, slope } of neighbours) paint(this.model(vehicle), pitched(x, y, z, angle, slope))
     start(programs.trees)
     for (const { array, count, trees } of this.forests) if (trees) { gl.bindVertexArray(array); gl.drawArraysInstanced(gl.TRIANGLES, 0, count, trees) }
 
-    // The sky, then the ground over it: neither leaves a depth behind.
+    // The land hides what lies behind a hill, so it keeps its depth; the sky fills what is left.
+    start(programs.land)
+    gl.activeTexture(gl.TEXTURE2)
+    for (const tile of tiles) if (tile.land) { inTile(programs.land, tile); aerial(programs.land, tile); gl.bindVertexArray(tile.land.array); show(this.squares.blocks, tile, true) }
     gl.depthMask(false)
     gl.bindVertexArray(this.bare)
     gl.useProgram(programs.sky.program)
@@ -477,22 +563,24 @@ export class CabScene {
     gl.uniform3f(programs.sky.at('u_ahead'), ahead[0], ahead[1], ahead[2])
     gl.drawArrays(gl.TRIANGLES, 0, 3)
 
-    // The ground is painted layer upon layer, all at the same height, wherever nothing stands in front.
+    // Streets are painted on the land layer upon layer, wherever nothing stands in front.
     gl.enable(gl.BLEND)
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
     start(programs.ground)
     for (let pass = 0; pass < GROUND_PASSES; pass++) for (const tile of tiles) if (tile.ground?.ranges[pass].length) {
       inTile(programs.ground, tile)
+      aerial(programs.ground, tile)
       gl.bindVertexArray(tile.ground.array)
       show(tile.ground.ranges[pass], tile)
     }
+    gl.activeTexture(gl.TEXTURE1)
     start(board)
     gl.uniform1i(board.at('u_picture'), 1)
     gl.uniform1f(board.at('u_shade'), .5)
     gl.bindVertexArray(this.bare)
-    for (const { x, y, angle, length } of neighbours) {
-      const s = Math.sin(angle), c = Math.cos(angle), half = length / 2 + .5
-      hang(this.blank, [x - c * 1.7 - s * half, y + s * 1.7 - c * half, .02], [c * 3.4, -s * 3.4, 0], [s * half * 2, c * half * 2, 0])
+    for (const { x, y, z, angle, slope, length } of neighbours) {
+      const s = Math.sin(angle), c = Math.cos(angle), half = length / 2 + .5, climb = Math.tan(slope) * half
+      hang(this.blank, [x - c * 1.7 - s * half, y + s * 1.7 - c * half, z - climb + .03], [c * 3.4, -s * 3.4, 0], [s * half * 2, c * half * 2, climb * 2])
     }
 
     // Names grow with distance, so that a stop can be read before it is reached.

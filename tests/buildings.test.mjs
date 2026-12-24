@@ -5,17 +5,20 @@ import { buildingMesh, CELL, cellsAround, decodeBuildings, encodeBuildings, STRI
 
 const I = 4800, J = 13, KY = 111_320, KX = KY * Math.cos((I + .5) * CELL.lat * Math.PI / 180)
 const at = (x, y) => ({ lat: I * CELL.lat + y / KY, lng: J * CELL.lng + x / KX })
-const house = (extra = {}) => ({ ring: [at(100, 100), at(110, 100), at(110, 108), at(100, 108)], blind: [false, true, false, true], eave: 6, rise: 3, ridge: 0, floors: 2, wall: 1, roof: 2, usage: 1, era: 2, ...extra })
+const house = (extra = {}) => ({ ring: [at(100, 100), at(110, 100), at(110, 108), at(100, 108)], blind: [false, true, false, true], eave: 6, rise: 3, ridge: 0, floors: 2, wall: 1, roof: 2, usage: 1, era: 2, base: 0, tint: 0, paint: 0, ...extra })
 const points = ({ data, count }) => { const view = new DataView(data.buffer, data.byteOffset); return Array.from({ length: count }, (_, i) => ({ x: view.getFloat32(i * STRIDE, true), y: view.getFloat32(i * STRIDE + 4, true), z: view.getFloat32(i * STRIDE + 8, true), kind: view.getUint8(i * STRIDE + 27), bay: view.getUint8(i * STRIDE + 28) })) }
 
 test('un bâtiment relu garde sa forme à quelques centimètres et toutes ses caractéristiques', () => {
   const [read] = decodeBuildings(encodeBuildings([house()], I, J).buffer, I, J)
   read.ring.forEach((p, k) => { const o = house().ring[k]; assert.ok(Math.hypot((p.lat - o.lat) * KY, (p.lng - o.lng) * KX) < .06) })
   assert.deepEqual([read.blind, read.eave, read.rise, read.floors, read.wall, read.roof, read.usage, read.era], [[false, true, false, true], 6, 3, 2, 1, 2, 1, 2])
+  const [placed] = decodeBuildings(encodeBuildings([house({ base: 61.3, tint: 0x8a5f, paint: 0xef7b })], I, J).buffer, I, J)
+  assert.ok(Math.abs(placed.base - 61.3) < .011 && placed.tint === 0x8a5f && placed.paint === 0xef7b)
 })
 test('le toit monte de la gouttière au faîtage, au milieu de la maison', () => {
   const all = points(buildingMesh([house()], I, J)), roof = all.filter(({ kind }) => kind === 0)
-  assert.ok(Math.abs(Math.max(...roof.map(({ z }) => z)) - 9) < .01 && Math.min(...all.map(({ z }) => z)) === 0)
+  assert.ok(Math.abs(Math.max(...roof.map(({ z }) => z)) - 9) < .01 && Math.min(...all.map(({ z }) => z)) === -1)
+  assert.ok(Math.abs(Math.max(...points(buildingMesh([house({ base: 60 })], I, J)).map(({ z }) => z)) - Math.max(...all.map(({ z }) => z)) - 60) < .01)
   for (const { y, z } of roof) assert.ok(Math.abs(z - (6 + 3 * (1 - Math.abs(y - 104) / 4))) < .05, `${y} ${z}`)
 })
 test('un mur mitoyen ou un hangar n’a pas de fenêtre', () => {

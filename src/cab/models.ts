@@ -10,10 +10,10 @@ export class Paint {
   count = 0
   private bytes = new Uint8Array(1_024 * PAINT_STRIDE)
   private view = new DataView(this.bytes.buffer)
-  private base = { x: 0, y: 0, z: 0, s: 0, c: 1 }
+  private base = { x: 0, y: 0, z: 0, s: 0, c: 1, lean: 0 }
 
-  /** Next shapes are placed from here: x to the right, y ahead, z up, facing `heading` (radians from the north). */
-  from(x = 0, y = 0, z = 0, heading = 0) { this.base = { x, y, z, s: Math.sin(heading), c: Math.cos(heading) }; return this }
+  /** Next shapes are placed from here: x to the right, y ahead, z up, facing `heading` (radians from the north). `lean` is what the ground gains per metre to the right. */
+  from(x = 0, y = 0, z = 0, heading = 0, lean = 0) { this.base = { x, y, z, s: Math.sin(heading), c: Math.cos(heading), lean }; return this }
 
   private point([x, y, z]: Spot, [nx, ny, nz]: Spot, colour: number, gloss: number) {
     if ((this.count + 1) * PAINT_STRIDE > this.bytes.length) {
@@ -23,7 +23,7 @@ export class Paint {
       this.view = new DataView(larger.buffer)
     }
     const { base, view } = this, at = this.count++ * PAINT_STRIDE
-    view.setFloat32(at, base.x + x * base.c + y * base.s, true); view.setFloat32(at + 4, base.y - x * base.s + y * base.c, true); view.setFloat32(at + 8, base.z + z, true)
+    view.setFloat32(at, base.x + x * base.c + y * base.s, true); view.setFloat32(at + 4, base.y - x * base.s + y * base.c, true); view.setFloat32(at + 8, base.z + z + x * base.lean, true)
     view.setInt8(at + 12, Math.round((nx * base.c + ny * base.s) * 127)); view.setInt8(at + 13, Math.round((ny * base.c - nx * base.s) * 127)); view.setInt8(at + 14, Math.round(nz * 127))
     view.setUint32(at + 16, colour << 8 | Math.round(gloss * 255))
   }
@@ -93,13 +93,14 @@ const mixed = (a: number, b: number, t: number) => [16, 8, 0].reduce((sum, s) =>
 export function trees(): Record<'broad' | 'conifer' | 'bush' | 'far', Mesh> {
   const broad = new Paint(), far = new Paint(), conifer = new Paint(), bush = new Paint()
   const leaves = (low: number, high: number) => (up: number) => mixed(low, high, up * .5 + .5)
-  broad.tube([0, 0, 0], [.012, .006, .42], .028, .018, 0x6b5a4a, 6)
-  broad.tube([.01, 0, .34], [.13, .05, .6], .014, .006, 0x6b5a4a, 5)
-  broad.tube([.01, 0, .32], [-.11, -.06, .58], .014, .006, 0x6b5a4a, 5)
-  const crown = [[0, 0, .74, .20], [.15, .08, .64, .16], [-.14, -.07, .66, .17], [-.05, .16, .62, .15], [.07, -.16, .69, .16], [.02, .04, .88, .13], [.20, -.05, .75, .12], [-.19, .06, .76, .12], [.10, .15, .78, .13], [-.08, -.15, .80, .13]]
-  for (const [x, y, z, r] of crown) broad.ball([x, y, z], [r, r, r * .9], 0, 1, 8, leaves(0x35461f, 0x86a04d))
-  far.tube([0, 0, 0], [0, 0, .5], .026, .016, 0x6b5a4a, 4)
-  for (const [x, y, z, r] of [[0, 0, .72, .26], [.10, .06, .62, .22], [-.09, -.05, .80, .19]]) far.ball([x, y, z], [r, r, r * .9], 0, 1, 7, leaves(0x35461f, 0x86a04d))
+  broad.tube([0, 0, 0], [.012, .006, .40], .026, .016, 0x5f5145, 6)
+  broad.tube([.01, 0, .26], [.15, .06, .52], .013, .006, 0x5f5145, 5)
+  broad.tube([.01, 0, .24], [-.13, -.07, .50], .013, .006, 0x5f5145, 5)
+  // Many uneven lobes, wider in the middle, as measured crowns are.
+  const lobe = (paint: Paint, [x, y, z, r]: number[], detail: number) => paint.ball([x, y, z], [r, r, r * .86], 0, 1, detail, leaves(z > .6 ? 0x3d4f25 : 0x2f3f1d, z > .6 ? 0x8a9f55 : 0x6f8746))
+  for (const at of [[0, 0, .60, .19], [.17, .06, .50, .13], [-.16, -.08, .52, .14], [-.05, .18, .48, .13], [.06, -.18, .53, .13], [.15, -.11, .67, .12], [-.17, .07, .68, .12], [.08, .15, .73, .12], [-.08, -.14, .76, .12], [.03, .02, .86, .12], [.12, .01, .38, .09], [-.09, .08, .36, .09]]) lobe(broad, at, 8)
+  far.tube([0, 0, 0], [0, 0, .42], .024, .014, 0x5f5145, 4)
+  for (const at of [[0, 0, .56, .21], [.16, .05, .52, .15], [-.15, -.06, .55, .16], [.02, .16, .63, .15], [-.03, -.15, .70, .14], [.02, .01, .84, .15]]) lobe(far, at, 6)
   conifer.tube([0, 0, 0], [0, 0, .3], .024, .018, 0x5f4c3c, 6)
   for (const [z, r, h] of [[.18, .24, .34], [.38, .19, .30], [.57, .14, .26], [.74, .085, .26]]) conifer.tube([0, 0, z], [0, 0, z + h], r, .004, mixed(0x263a26, 0x4c6a42, z), 9, 1)
   for (const [x, y, z, r] of [[0, 0, .5, .46], [.38, .1, .4, .36], [-.36, -.1, .42, .38], [.05, .3, .38, .32]]) bush.ball([x, y, z], [r, r, r * .95], 0, 1, 7, leaves(0x3a4b24, 0x7b9048))
@@ -145,6 +146,24 @@ export function platform(paint: Paint, left: number, right: number, chosen: bool
   paint.block(-1.5, -.9, -2.6, -2.2, .29, 1.95, 0x39444a, .4)
 }
 
+/** A bridge overhead: slab and parapets along a line. */
+export function deck(paint: Paint, line: readonly Spot[], width: number) {
+  const half = width / 2 + .6, edges = line.map(([x, y, z], k) => {
+    const a = line[Math.max(0, k - 1)], b = line[Math.min(line.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = (b[1] - a[1]) / l * half, ny = (a[0] - b[0]) / l * half
+    return (side: number, up: number): Spot => [x + nx * side, y + ny * side, z + up]
+  })
+  for (let k = 1; k < line.length; k++) {
+    const [a, b] = [edges[k - 1], edges[k]]
+    paint.quad(a(-1, 0), a(1, 0), b(1, 0), b(-1, 0), 0x5a5b5e)
+    paint.quad(a(1, -.9), a(-1, -.9), b(-1, -.9), b(1, -.9), 0x9a968d)
+    for (const side of [-1, 1]) {
+      paint.quad(a(side, -.95), b(side, -.95), b(side, .25), a(side, .25), 0xbdb8ac)
+      // Railing: two bars, and a post at each joint.
+      for (const up of [.65, 1.05]) paint.tube(a(side, up), b(side, up), .035, .035, 0x6d7478, 4)
+      paint.tube(a(side, .2), a(side, 1.05), .035, .035, 0x6d7478, 4)
+    }
+  }
+}
 export function lamp(paint: Paint) {
   paint.tube([0, 0, 0], [0, 0, 6.6], .075, .045, 0x5d666a, 7, .25)
   paint.tube([0, 0, 6.5], [0, 1.5, 6.95], .035, .03, 0x5d666a, 6, .25)
@@ -208,9 +227,10 @@ export function tramCab(): Cab {
   for (let k = 0; k < 4; k++) p.block(-.28 + k * .05, -.248 + k * .05, .54, .575, -.642, -.625, k ? 0xe2e5e2 : 0x3b78b5, .4)
   // Radio handset on the right-hand desk.
   p.block(.98, 1.05, .42, .66, -.62, -.58, 0x15181a, .4)
-  const screens = [[-.305, -.015], [.025, .315]].map(([x0, x1]) => {
+  // Both must fit in the width of an upright phone.
+  const screens = [[-.232, -.008], [.008, .232]].map(([x0, x1]) => {
     p.quad([x0 - .02, ...between(low, high, .06, .003)], [x1 + .02, ...between(low, high, .06, .003)], [x1 + .02, ...between(low, high, .97, .003)], [x0 - .02, ...between(low, high, .97, .003)], 0x0c0f10, .5)
-    return facing(x0, x1, between(low, high, .16, .006), between(low, high, .87, .006))
+    return facing(x0, x1, between(low, high, .24, .006), between(low, high, .77, .006))
   })
   return { body: p.mesh(), screens, eye: { height: 2.62, aside: 0 } }
 }

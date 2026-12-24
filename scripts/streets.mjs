@@ -1,13 +1,14 @@
-// Packs streets, tracks, trees and crossings along the lines for the driver's view: node scripts/streets.mjs <work> public/rues
-// <work> comes from fetch-ign.mjs and read-osm.mjs. Streets, water and green areas: IGN BD TOPO (Licence Ouverte 2.0).
-// Track surfaces, single trees and crossings: © OpenStreetMap contributors (ODbL). Pavements and trees inside green areas are drawn, not surveyed.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+// Packs streets, tracks, trees and crossings along the lines for the driver's view: node scripts/streets.mjs <work> public/relief public/rues
+// <work> comes from fetch-ign.mjs, read-osm.mjs and survey.mjs. Streets and water: IGN BD TOPO; trees: IGN LiDAR HD (Licence Ouverte 2.0).
+// Track surfaces and crossings: © OpenStreetMap contributors (ODbL). Pavements are drawn, not surveyed.
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { CELL } from '../src/utils/buildings.ts'
+import { decodeRelief, heightAt } from '../src/utils/relief.ts'
 import { DENSITY, encodeStreets } from '../src/utils/streets.ts'
 
-const [work, out] = process.argv.slice(2), read = (name) => JSON.parse(readFileSync(`${work}/${name}.json`, 'utf8'))
+const [work, relief, out] = process.argv.slice(2), read = (name) => JSON.parse(readFileSync(`${work}/${name}.json`, 'utf8'))
 const KY = 111_320, KX = KY * Math.cos(48 * Math.PI / 180), NEAR = 90
-const flat = ({ lat, lng }) => [lng * KX, lat * KY], point = ([lng, lat]) => ({ lat, lng }), distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+const flat = ({ lat, lng }) => [lng * KX, lat * KY], point = ([lng, lat, z]) => ({ lat, lng, z }), distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 function grid(size) {
   const cells = new Map(), key = (x, y) => `${Math.floor(x / size)}:${Math.floor(y / size)}`
   return { add: ([x, y], value) => { const k = key(x, y); if (cells.has(k)) cells.get(k).push(value); else cells.set(k, [value]) },
@@ -22,33 +23,71 @@ for (const { p } of read('traces')) for (const q of along(p.map(([lat, lng]) => 
 const near = (p, reach = NEAR) => line.around(p).some((q) => distance(p, q) < reach)
 
 const cells = new Map()
-const cell = (i, j) => { const key = `${i}_${j}`; if (!cells.has(key)) cells.set(key, { i, j, roads: [], tracks: [], areas: [], trees: [], crossings: [], density: new Uint8Array((DENSITY + 1) ** 2) }); return cells.get(key) }
+const cell = (i, j) => { const key = `${i}_${j}`; if (!cells.has(key)) cells.set(key, { i, j, roads: [], tracks: [], areas: [], trees: [], crossings: [], decks: [], density: new Uint8Array((DENSITY + 1) ** 2) }); return cells.get(key) }
 const home = ({ lat, lng }) => cell(Math.floor(lat / CELL.lat), Math.floor(lng / CELL.lng))
-/** Pieces short enough to stay around the cell they are filed in. */
-function pieces(points, longest = 240) {
-  const dense = points.slice(1).flatMap((b, k) => { const a = points[k], n = Math.max(1, Math.ceil(distance(flat(a), flat(b)) / longest)); return Array.from({ length: n }, (_, t) => ({ lat: a.lat + (b.lat - a.lat) * t / n, lng: a.lng + (b.lng - a.lng) * t / n })) })
+/** Pieces cut at the edge of the cells: each lies on the relief of a single one. */
+function pieces(whole, longest = 240) {
+  const points = [whole[0]], edges = new Set()
+  for (let k = 1; k < whole.length; k++) {
+    const a = whole[k - 1], b = whole[k], cuts = []
+    for (const axis of ['lat', 'lng']) { const u = a[axis] / CELL[axis], v = b[axis] / CELL[axis]; for (let n = Math.ceil(Math.min(u, v)); n <= Math.max(u, v); n++) if (n !== u && n !== v) cuts.push((n - u) / (v - u)) }
+    for (const t of cuts.sort((x, y) => x - y)) { const at = { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t }; edges.add(at); points.push(at) }
+    points.push(b)
+  }
+  const dense = points.slice(1).flatMap((b, k) => { const a = points[k], n = Math.max(1, Math.ceil(distance(flat(a), flat(b)) / longest)); return Array.from({ length: n }, (_, t) => t ? ({ lat: a.lat + (b.lat - a.lat) * t / n, lng: a.lng + (b.lng - a.lng) * t / n }) : a) })
   dense.push(points.at(-1))
   const list = [[dense[0]]]
   let length = 0
   for (let k = 1; k < dense.length; k++) {
     const step = distance(flat(dense[k - 1]), flat(dense[k]))
-    if (length + step > longest && list.at(-1).length > 1 || list.at(-1).length > 200) { list.push([dense[k - 1]]); length = 0 }
+    if (length + step > longest && list.at(-1).length > 1 || list.at(-1).length > 200 || edges.has(dense[k - 1])) { list.push([dense[k - 1]]); length = 0 }
     list.at(-1).push(dense[k])
     length += step
   }
   return list
 }
 
+/** Halfway along the first stretch: an end may lie on the edge of two cells. */
+const inside = ([a, b]) => ({ lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 })
+const lands = new Map()
+function altitude({ lat, lng }) {
+  const i = Math.floor(lat / CELL.lat), j = Math.floor(lng / CELL.lng), name = `${relief}/${i}_${j}.bin`
+  if (!lands.has(name)) lands.set(name, existsSync(name) ? decodeRelief(new Uint8Array(readFileSync(name))) : undefined)
+  const land = lands.get(name)
+  return land && heightAt(land, lng / CELL.lng - j, lat / CELL.lat - i)
+}
+/** Splits a street where it leaves the ground: what stays high above it is a bridge. */
+function lifted(points) {
+  const dense = points.slice(1).flatMap((b, k) => { const a = points[k], n = Math.max(1, Math.ceil(distance(flat(a), flat(b)) / 5)); return Array.from({ length: n }, (_, t) => ({ lat: a.lat + (b.lat - a.lat) * t / n, lng: a.lng + (b.lng - a.lng) * t / n, z: a.z + (b.z - a.z) * t / n, own: !t })) })
+  dense.push({ ...points.at(-1), own: true })
+  const high = dense.map((p) => p.z > 20 && p.z < 200 && p.z - (altitude(p) ?? p.z) > 2.4)
+  const ground = [], bridges = []
+  for (let from = 0, to; from < dense.length; from = to) {
+    for (to = from + 1; to < dense.length && high[to] === high[from];) to++
+    // One step more on each side: slabs rest on their banks, and streets reach them.
+    const run = dense.slice(Math.max(0, from - 1), to + 1)
+    if (high[from] && to - from > 1) bridges.push(run)
+    else if (run.length > 1) ground.push(run.filter((p, k) => p.own || !k || k === run.length - 1))
+  }
+  return bridges.length ? { ground, bridges } : { ground: [points], bridges }
+}
 const degree = new Map(), corner = ({ lat, lng }) => `${lat.toFixed(6)}:${lng.toFixed(6)}`, streets = grid(40), stats = {}
 const PATHS = { Sentier: 1.8, Escalier: 2, Chemin: 2.6, 'Route empierrée': 3.4, 'Piste cyclable': 2 }
-const roads = read('routes').filter(({ properties: p }) => Number(p.position_par_rapport_au_sol) >= 0 && p.nature !== 'Bac ou liaison maritime').map(({ geometry, properties: p }) => {
+// Below ground, only the tunnels the lines go through.
+const roads = read('routes').filter(({ geometry, properties: p }) => (Number(p.position_par_rapport_au_sol) >= 0 || geometry.coordinates.every((c) => near(flat(point(c)), 12))) && p.nature !== 'Bac ou liaison maritime').map(({ geometry, properties: p }) => {
   const path = p.nature in PATHS, lanes = Number(p.nombre_de_voies) || (path ? 1 : 2), oneway = /Sens (direct|inverse)/.test(p.sens_de_circulation ?? '')
   return { points: geometry.coordinates.map(point), path, lanes, oneway, urban: Boolean(p.urbain), width: path ? PATHS[p.nature] : Math.max(oneway && lanes < 2 ? 3.2 : 5, Math.min(16, Number(p.largeur_de_chaussee) || 5)) }
 })
 for (const { points, path } of roads) if (!path) for (const end of [points[0], points.at(-1)]) degree.set(corner(end), (degree.get(corner(end)) ?? 0) + 1)
 for (const road of roads) {
-  const list = pieces(road.points), meets = (p) => !road.path && degree.get(corner(p)) > 2
-  list.forEach((points, k) => home(points[Math.floor(points.length / 2)]).roads.push({ ...road, points, starts: !k && meets(points[0]), ends: k === list.length - 1 && meets(points.at(-1)) }))
+  const { ground, bridges } = lifted(road.points), meets = (p) => !road.path && degree.get(corner(p)) > 2
+  for (const part of ground) pieces(part).forEach((points, k, list) => home(inside(points)).roads.push({ ...road, points, starts: !k && meets(points[0]), ends: k === list.length - 1 && meets(points.at(-1)) }))
+  for (const points of bridges) for (let k = 0; k < points.length - 1; k += 40) {
+    const part = points.slice(k, k + 41)
+    if (!near(flat(part[0]), 200)) continue
+    home(inside(part)).decks.push({ points: part, width: road.width })
+    stats.decks = (stats.decks ?? 0) + 1
+  }
   const flatten = road.points.map(flat)
   for (let k = 1; k < flatten.length; k++) for (const p of along([flatten[k - 1], flatten[k]], 25)) streets.add(p, { a: flatten[k - 1], b: flatten[k], road })
 }
@@ -57,7 +96,7 @@ const osm = read('osm'), SURFACE = { grass: 'grass', paving_stones: 'paving', se
 for (const { points, tags } of osm.tracks) {
   const list = points.map(([lat, lng]) => ({ lat, lng }))
   if (list.length < 2 || !list.some((p) => near(flat(p), 60))) continue
-  for (const part of pieces(list)) home(part[Math.floor(part.length / 2)]).tracks.push({ points: part, surface: SURFACE[tags.surface] ?? 'concrete' })
+  for (const part of pieces(list)) home(inside(part)).tracks.push({ points: part, surface: SURFACE[tags.surface] ?? 'concrete' })
   const flatten = list.map(flat)
   for (let k = 1; k < flatten.length; k++) for (const p of along([flatten[k - 1], flatten[k]], 25)) tracks.add(p, { a: flatten[k - 1], b: flatten[k] })
 }
@@ -73,18 +112,21 @@ for (const { geometry } of read('proches')) for (const [ring] of geometry.coordi
 const built = (p) => walls.around(p).some((ring) => within(p, ring))
 const clear = (p, margin) => !streets.around(p).some(({ a, b, road }) => offSegment(p, a, b) < road.width / 2 + (road.path ? .3 : margin)) && !tracks.around(p).some(({ a, b }) => offSegment(p, a, b) < 2.6) && !built(p)
 
-let seed = 1
-const random = () => { seed = seed * 16_807 % 2_147_483_647; return seed / 2_147_483_647 }
-const planted = grid(8)
-function plant(p, height, kind, margin = .9) {
-  if (!near(p, 58) || !clear(p, margin) || planted.around(p).some((q) => distance(p, q) < (kind === 'bush' ? 1.6 : 3.2))) return
-  planted.add(p, p)
+// Trees as measured. Seen from above, a crown may lean over the street: its trunk stands at the kerb.
+const surveyed = `${work}/mesures`, KINDS = ['broad', 'conifer', 'bush']
+for (const name of existsSync(surveyed) ? readdirSync(surveyed) : []) for (const [lat, lng, height, reach, kind] of JSON.parse(readFileSync(`${surveyed}/${name}`, 'utf8')).trees) {
+  let p = flat({ lat, lng })
+  if (!near(p, 110) || tracks.around(p).some(({ a, b }) => offSegment(p, a, b) < 2.2)) continue
+  const over = streets.around(p).filter(({ road }) => !road.path).map((s) => ({ ...s, lack: s.road.width / 2 + .7 - offSegment(p, s.a, s.b) })).sort((x, y) => y.lack - x.lack)[0]
+  if (over?.lack > 0) {
+    const { a, b, lack } = over, l = distance(a, b) || 1, n = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l], side = Math.sign((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1]) || 1
+    p = [p[0] + n[0] * lack * side, p[1] + n[1] * lack * side]
+    if (lack > 3 || !clear(p, .5)) continue
+  }
   const at = { lat: p[1] / KY, lng: p[0] / KX }
-  home(at).trees.push({ ...at, height, kind })
-  stats[kind] = (stats[kind] ?? 0) + 1
+  home(at).trees.push({ ...at, height, reach, kind: KINDS[kind] })
+  stats[KINDS[kind]] = (stats[KINDS[kind]] ?? 0) + 1
 }
-for (const [lat, lng] of osm.trees) plant(flat({ lat, lng }), 6.5 + 5 * random(), 'broad', .4)
-for (const { points } of osm.rows) for (const p of along(points.map(([lat, lng]) => flat({ lat, lng })), 8)) plant(p, 7 + 4 * random(), 'broad', .4)
 
 /** Sutherland-Hodgman: a wood or a river goes to every cell it covers, cut at the edge. */
 function clip(ring, box) {
@@ -100,19 +142,11 @@ function clip(ring, box) {
   }
   return list
 }
-for (const [name, water] of [['vegetation', false], ['eau', true]]) for (const { geometry, properties } of read(name)) for (const [outer] of geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates) {
+for (const { geometry } of read('eau')) for (const [outer] of geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates) {
   const ring = outer.slice(0, -1).map(([lng, lat]) => [lng, lat]), lngs = ring.map(([x]) => x), lats = ring.map(([, y]) => y)
   for (let i = Math.floor(Math.min(...lats) / CELL.lat); i <= Math.max(...lats) / CELL.lat; i++) for (let j = Math.floor(Math.min(...lngs) / CELL.lng); j <= Math.max(...lngs) / CELL.lng; j++) {
     const part = clip(ring, [j * CELL.lng, i * CELL.lat, (j + 1) * CELL.lng, (i + 1) * CELL.lat])
-    if (part.length > 2 && part.some((p) => near(flat(point(p)), 160) || part.length < 12)) cell(i, j).areas.push({ water, ring: part.map(point) })
-  }
-  if (water) continue
-  const list = ring.map(point).map(flat), xs = list.map((p) => p[0]), ys = list.map((p) => p[1]), hedge = properties.nature === 'Haie', step = hedge ? 5 : 7.5
-  for (let x = Math.min(...xs); x < Math.max(...xs); x += step) for (let y = Math.min(...ys); y < Math.max(...ys); y += step) {
-    const p = [x + step * random(), y + step * random()]
-    if (!within(p, list)) continue
-    const conifer = /conif/i.test(properties.nature) || random() < .08, bush = /Lande|Verger/.test(properties.nature) || hedge && random() < .3
-    plant(p, bush ? 1.6 + 1.6 * random() : 6 + 6 * random(), bush ? 'bush' : conifer ? 'conifer' : 'broad')
+    if (part.length > 2 && part.some((p) => near(flat(point(p)), 160) || part.length < 12)) cell(i, j).areas.push({ ring: part.map(point) })
   }
 }
 

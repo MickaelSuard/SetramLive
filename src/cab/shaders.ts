@@ -9,8 +9,8 @@ uniform vec3 u_eye;
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y); }
 float cloud(vec2 p) { return .5 * noise(p) + .27 * noise(p * 2.1 + 7.) + .15 * noise(p * 4.3 + 3.) + .08 * noise(p * 8.7); }
-vec3 haze(vec3 d) { return mix(vec3(.80, .87, .92), vec3(.95, .92, .85), .5 * pow(max(dot(normalize(vec3(d.xy, .001)), normalize(vec3(SUN.xy, 0.))), 0.), 3.)); }
-vec3 sky(vec3 d) { float h = max(d.z, 0.); return mix(haze(d), vec3(.33, .55, .83), 1. - exp(-3.6 * h)); }
+vec3 haze(vec3 d) { return mix(vec3(.68, .80, .91), vec3(.90, .89, .85), .5 * pow(max(dot(normalize(vec3(d.xy, .001)), normalize(vec3(SUN.xy, 0.))), 0.), 3.)); }
+vec3 sky(vec3 d) { float h = max(d.z, 0.); return mix(haze(d), vec3(.17, .38, .74), 1. - exp(-3.2 * h)); }
 /** Share of a stripe from a to b covered by a pixel of width w around x. */
 float band(float x, float a, float b, float w) { return clamp((min(b, x + w * .5) - max(a, x - w * .5)) / w, 0., 1.); }
 float box(vec2 p, vec2 a, vec2 b, vec2 w) { return band(p.x, a.x, b.x, w.x) * band(p.y, a.y, b.y, w.y); }
@@ -31,10 +31,29 @@ float sunlit(vec3 p, vec3 n) {
   return mix(s * .25, 1., edge);
 }
 vec3 shaded(vec3 c, vec3 n, float sun) {
-  vec3 around = mix(vec3(.40, .385, .37), vec3(.55, .60, .67), n.z * .5 + .5);
-  return c * (around + vec3(.74, .68, .57) * max(dot(n, SUN), 0.) * sun);
+  vec3 around = mix(vec3(.34, .33, .32), vec3(.45, .51, .61), n.z * .5 + .5);
+  return c * (around + vec3(.97, .89, .73) * max(dot(n, SUN), 0.) * sun);
 }
 vec3 veiled(vec3 c, vec3 ray, float far) { return mix(c, haze(ray), smoothstep(60., 520., far) * .93); }
+`
+
+/** Metres by which paint on the ground is brought closer to the eye, for the depth test only: it lies on the land without sinking into it. */
+const PULLED = `
+vec4 pulled(mat4 m, vec3 p, vec3 eye, float near) {
+  vec4 q = m * vec4(p, 1.);
+  float far = max(distance(eye, p), .001), f = min(near + far * .012, far * .5) / far;
+  return vec4(q.xy, (m * vec4(mix(p, eye, f), 1.)).z / (1. - f), q.w);
+}
+`
+const TURF = `
+vec3 lawn(vec2 p, float w) { vec3 c = mix(vec3(.36, .45, .20), vec3(.50, .56, .29), noise(p * .35)); return c * (1. + (noise(p * 9.) - .5) * .5 * fine(.12, w) + (noise(p * 2.3) - .5) * .22); }
+`
+/** The ground seen from the air, over a whole cell. */
+const PHOTO = `
+uniform sampler2D u_photo;
+/** Size of the cell in metres, then 1 when there is a picture. */
+uniform vec3 u_cover;
+vec3 photo(vec2 p, float soft) { return textureLod(u_photo, vec2(p.x / u_cover.x, 1. - p.y / u_cover.y), soft).rgb; }
 `
 
 export const SKY = {
@@ -47,31 +66,61 @@ in vec3 v_ray;
 out vec4 colour;
 void main() {
   vec3 d = normalize(v_ray), c = sky(d);
-  if (d.z > .01) { float m = cloud(d.xy / (d.z + .12) * 1.6 + 4.); c = mix(c, vec3(.97, .97, .96), smoothstep(.5, .78, m) * smoothstep(.01, .22, d.z) * .75); }
+  if (d.z > .01) { float m = cloud(d.xy / (d.z + .12) * 1.6 + 4.); c = mix(c, vec3(.97, .97, .96), smoothstep(.56, .82, m) * smoothstep(.01, .22, d.z) * .75); }
   float s = max(dot(d, SUN), 0.);
   c += vec3(1., .92, .75) * (.16 * pow(s, 12.) + .5 * pow(s, 900.));
   colour = vec4(c, 1.);
 }`,
 }
 
+export const LAND_SHADER = {
+  vertex: `#version 300 es
+uniform mat4 u_matrix;
+in vec3 a_pos;
+in vec4 a_normal;
+out vec3 v_pos, v_normal;
+out float v_town;
+void main() { v_pos = a_pos; v_normal = a_normal.xyz; v_town = a_normal.w; gl_Position = u_matrix * vec4(a_pos, 1.); }`,
+  fragment: `${COMMON}${LIGHT}${TURF}${PHOTO}
+in vec3 v_pos, v_normal;
+in float v_town;
+out vec4 colour;
+void main() {
+  vec2 p = v_pos.xy, across = fwidth(p);
+  vec3 n = normalize(v_normal), ray = normalize(v_pos - u_eye);
+  float wide = max(max(across.x, across.y), .002), grain = (noise(p * 38.) - .5) * fine(.03, wide), stain = noise(p * .55) * .6 + noise(p * .11) * .4;
+  vec3 turf = lawn(p, wide), c;
+  if (u_cover.z > .5) {
+    vec3 seen = photo(p, clamp(log2(wide), 0., 6.));
+    float light = dot(seen, vec3(.3, .59, .11)), grass = smoothstep(.042, .105, (seen.g - max(seen.r, seen.b)) / max(light, .2));
+    // Paving is never green, though the picture bleeds a little between a lawn and what surrounds it.
+    seen.g = min(seen.g, seen.r * .5 + max(seen.r, seen.b) * .49);
+    vec3 hard = mix(vec3(light), seen, .8) * (.95 + .10 * stain) * (1. + grain * .4);
+    c = mix(hard, turf * clamp(light / .40, .65, 1.35), grass);
+  } else c = mix(turf, vec3(.575, .565, .545) * (.9 + .2 * stain) * (1. + grain * .3), smoothstep(.16, .42, v_town + (noise(p * .12) - .5) * .16));
+  // Steep banks are never paved.
+  c = mix(c, turf * .85, smoothstep(.95, .84, n.z) * .85);
+  colour = vec4(veiled(shaded(c, n, sunlit(v_pos, n)), ray, distance(v_pos, u_eye)), 1.);
+}`,
+}
+
 export const GROUND_SHADER = {
   vertex: `#version 300 es
 uniform mat4 u_matrix;
-in vec2 a_pos;
+uniform vec3 u_eye;
+${PULLED}
+in vec3 a_pos;
 in vec2 a_uv;
 in vec4 a_kind;
 out vec2 v_uv;
 out vec3 v_pos;
-out float v_detail;
 flat out vec4 v_kind;
-void main() { v_pos = vec3(a_pos, 0.); v_uv = a_uv; v_kind = a_kind; v_detail = a_kind.z; gl_Position = u_matrix * vec4(v_pos, 1.); }`,
-  fragment: `${COMMON}${LIGHT}
+void main() { v_pos = a_pos; v_uv = a_uv; v_kind = a_kind; gl_Position = pulled(u_matrix, a_pos, u_eye, .4); }`,
+  fragment: `${COMMON}${LIGHT}${TURF}${PHOTO}
 in vec2 v_uv;
 in vec3 v_pos;
-in float v_detail;
 flat in vec4 v_kind;
 out vec4 colour;
-vec3 lawn(vec2 p, float w) { vec3 c = mix(vec3(.36, .45, .20), vec3(.50, .56, .29), noise(p * .35)); return c * (1. + (noise(p * 9.) - .5) * .5 * fine(.12, w) + (noise(p * 2.3) - .5) * .22); }
 void main() {
   float kind = v_kind.x, half_ = v_kind.y / 10., seed = v_kind.w, along = v_uv.x, across = v_uv.y, side = abs(across), alpha = 1.;
   vec2 p = v_pos.xy, w = max(fwidth(v_uv), vec2(.002));
@@ -79,16 +128,15 @@ void main() {
   vec3 c, n = vec3(0., 0., 1.);
   float gloss = 0.;
   int flags = int(v_kind.z + .5);
-  if (kind < .5) {
-    float town = smoothstep(.16, .42, v_detail / 255. + (noise(p * .12) - .5) * .16);
-    c = mix(lawn(p, wide), vec3(.575, .565, .545) * (.9 + .2 * stain) * (1. + grain * .3), town);
-  } else if (kind < 1.5) c = lawn(p, wide) * .86;
-  else if (kind < 2.5) {
+  // How light the real surface is here, whatever stood on it.
+  float tone = u_cover.z > .5 ? dot(photo(p, 3.), vec3(.3, .59, .11)) : 0.;
+  if (kind < 2.5) {
     vec3 ray = normalize(v_pos - u_eye);
     n = normalize(vec3((noise(p * .9) - .5) * .12, (noise(p * .9 + 9.) - .5) * .12, 1.));
     c = mix(vec3(.20, .27, .25), sky(reflect(ray, n)), .25 + .6 * pow(1. - abs(ray.z), 4.));
   } else if (kind < 3.5) {
     c = mix(vec3(.60, .59, .575), vec3(.66, .625, .57), step(.55, hash(vec2(seed, 2.)))) * (.88 + .22 * stain) * (1. + grain * .35);
+    if (tone > 0.) c *= clamp(tone / .56, .82, 1.14);
     c *= 1. - .16 * lines(along, 1.6, .03, w.x) * fine(.05, w.x) - .10 * lines(across + half_, .8, .025, w.y) * fine(.04, w.y);
   } else if (kind < 4.5) c = mix(vec3(.62, .55, .43), vec3(.57, .55, .52), v_kind.z) * (.86 + .28 * stain) * (1. + grain * .5);
   else if (kind < 5.5) {
@@ -96,7 +144,7 @@ void main() {
     // The face of the kerb, on the road side, is what shows its height.
     c *= 1. - .42 * band(side, 0., half_ - .13, w.y);
   } else if (kind < 6.5) {
-    c = vec3(.315, .32, .33) * (.86 + .26 * stain) * (1. + grain * .75);
+    c = vec3(.315, .32, .33) * (tone > 0. ? clamp(tone / .43, .85, 1.5) : 1.) * (.86 + .26 * stain) * (1. + grain * .75);
     c = mix(c, c * .86, smoothstep(.72, .76, noise(vec2(along * .16, across * .5) + seed)) * .6);
     c *= 1. - .16 * smoothstep(half_ - .5, half_, side) + .07 * smoothstep(.35, .0, abs(side - half_ * .5 - .75)) + .07 * smoothstep(.35, .0, abs(side - half_ * .5 + .75));
     if (flags == 0) c = mix(c, lawn(p, wide), smoothstep(half_ - .12, half_, side));
@@ -127,7 +175,7 @@ void main() {
   if (alpha < .01) discard;
   vec3 ray = normalize(v_pos - u_eye);
   float sun = sunlit(v_pos, vec3(0., 0., 1.));
-  if (kind < 1.5 || kind > 2.5) c = shaded(c, n, sun);
+  if (kind > 2.5) c = shaded(c, n, sun);
   c += gloss * .5 * sky(reflect(ray, n)) * (.4 + .6 * sun);
   colour = vec4(veiled(c, ray, distance(v_pos, u_eye)), alpha);
 }`,
@@ -162,7 +210,7 @@ flat in vec4 v_params;
 out vec4 colour;
 void main() {
   vec3 c = v_colour, n = normalize(v_normal.xyz), ray = normalize(v_pos - u_eye);
-  float seed = v_params.w, kind = mod(v_kind, 4.), era = floor(v_kind / 4.), material = v_normal.w, height = v_pos.z, dim = 1.;
+  float seed = v_params.w, kind = mod(v_kind, 4.), era = floor(v_kind / 4.), material = v_normal.w, height = v_uv.y * v_params.y / 20., dim = 1.;
   vec3 mirror = vec3(0.);
   if (kind < .5) {
     vec2 w = max(fwidth(v_uv), vec2(.003));
@@ -194,17 +242,17 @@ void main() {
       c = mix(c, vec3(.70, .65, .58), .55 * max(lines(height, .075, .012, w.y), lines(x, 1., .05, w.x / .23)) * fine(.03, wide));
     } else if (stone) {
       float row = floor(height / .31), x = metres.x / .62 + .5 * mod(row, 2.);
-      c *= 1. + (hash(vec2(floor(x), row) + seed) - .5) * .11 * fine(.31, wide);
-      c *= 1. - .17 * max(lines(height, .31, .016, w.y), lines(x, 1., .025, w.x / .62)) * fine(.045, wide);
+      c *= 1. + (hash(vec2(floor(x), row) + seed) - .5) * .07 * fine(.31, wide);
+      c *= 1. - .10 * max(lines(height, .31, .016, w.y), lines(x, 1., .025, w.x / .62)) * fine(.045, wide);
     } else if (material > 5.5 && material < 6.5) c *= (1. + (hash(vec2(floor(metres.x / .14), seed)) - .5) * .25 * fine(.14, w.x)) * (1. - .3 * lines(metres.x, .14, .015, w.x) * fine(.04, w.x));
     else if (material > 2.5 && material < 3.5) c *= 1. - .16 * lines(height, max(storey, 2.5), .03, w.y) - .10 * lines(metres.x, max(bay, 2.75), .025, w.x);
     else c *= 1. + (noise(metres * 24.) - .5) * .10 * fine(.05, wide);
     c *= .90 + .17 * noise(metres * vec2(.5, .22) + seed) + .04 * noise(metres * 2.2);
-    float plinth = band(height, -1., .5, w.y);
+    float plinth = band(height, -9., .5, w.y);
     c = mix(c, c * vec3(.70, .69, .68), plinth);
     if (!brick || floors < 5.) c = mix(c, min(c * 1.13 + .03, 1.), .8 * band(height, eave - .3, eave, w.y) + (floors > 1.5 && era < 3. ? .65 * band(height, storey - .12, storey + .05, w.y) : 0.));
     dim *= 1. - .22 * band(height, eave - .55, eave - .3, w.y);
-    if (bay > 0. && level < floors) {
+    if (bay > 0. && level > -.5 && level < floors) {
       vec2 column = vec2(floor(v_uv.x), seed), id = vec2(column.x, level) + seed;
       float h = hash(id), high = min(storey - .36, 2.32);
       bool shop = kind > 1.5 && level < .5, door = !shop && level < .5 && hash(id + 7.) < .28;
@@ -300,16 +348,17 @@ in vec3 a_pos;
 in vec4 a_normal;
 in vec4 a_colour;
 in vec4 a_tree;
+in vec2 a_crown;
 out vec3 v_pos, v_normal, v_leaf;
 out vec4 v_colour;
 void main() {
-  float s = sin(a_tree.w), c = cos(a_tree.w);
+  float s = sin(a_crown.y), c = cos(a_crown.y);
   mat2 turn = mat2(c, s, -s, c);
-  vec3 p = a_pos * a_tree.z * vec3(.92 + .16 * fract(a_tree.w * 3.7), .92 + .16 * fract(a_tree.w * 5.1), 1.);
-  v_pos = vec3(turn * p.xy + a_tree.xy, p.z);
-  v_leaf = a_pos * a_tree.z + a_tree.w * 10.;
+  vec3 p = a_pos * vec3(a_crown.x * (.94 + .12 * fract(a_crown.y * 3.7)), a_crown.x * (.94 + .12 * fract(a_crown.y * 5.1)), a_tree.w);
+  v_pos = vec3(turn * p.xy, p.z) + a_tree.xyz;
+  v_leaf = p + a_crown.y * 10.;
   v_normal = vec3(turn * a_normal.xy, a_normal.z);
-  v_colour = vec4(a_colour.rgb * (.86 + .28 * fract(a_tree.w * 7.3)), a_colour.a);
+  v_colour = vec4(a_colour.rgb * (.86 + .28 * fract(a_crown.y * 7.3)), a_colour.a);
   gl_Position = u_matrix * vec4(v_pos, 1.);
 }`,
   fragment: `${COMMON}${LIGHT}
@@ -338,11 +387,13 @@ void main() {
 export const PANEL_SHADER = {
   vertex: `#version 300 es
 uniform mat4 u_matrix;
-uniform vec3 u_corner, u_across, u_down;
+uniform vec3 u_corner, u_across, u_down, u_eye;
+uniform float u_shade;
+${PULLED}
 out vec2 v_uv;
-void main() { v_uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); gl_Position = u_matrix * vec4(u_corner + u_across * v_uv.x + u_down * v_uv.y, 1.); }`,
+void main() { v_uv = vec2(gl_VertexID & 1, gl_VertexID >> 1); vec3 p = u_corner + u_across * v_uv.x + u_down * v_uv.y; gl_Position = u_shade > 0. ? pulled(u_matrix, p, u_eye, .45) : u_matrix * vec4(p, 1.); }`,
   fragment: `#version 300 es
-precision mediump float;
+precision highp float;
 uniform sampler2D u_picture;
 uniform float u_shade;
 in vec2 v_uv;
@@ -358,10 +409,11 @@ export const DEPTH_SHADER = {
 uniform mat4 u_matrix;
 in vec3 a_pos;
 in vec4 a_tree;
+in vec2 a_crown;
 uniform float u_trees;
 void main() {
   vec3 p = a_pos;
-  if (u_trees > .5) { float s = sin(a_tree.w), c = cos(a_tree.w); p = a_pos * a_tree.z; p.xy = mat2(c, s, -s, c) * p.xy + a_tree.xy; }
+  if (u_trees > .5) { float s = sin(a_crown.y), c = cos(a_crown.y); p = a_pos * vec3(a_crown.xx, a_tree.w); p.xy = mat2(c, s, -s, c) * p.xy; p += a_tree.xyz; }
   vec4 q = u_matrix * vec4(p, 1.);
   gl_Position = vec4(q.xyz * 2. - 1., 1.);
 }`,

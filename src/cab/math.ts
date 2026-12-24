@@ -29,14 +29,22 @@ export function placed(x: number, y: number, z: number, heading: number, scale =
   const s = Math.sin(heading) * scale, c = Math.cos(heading) * scale
   return new Float64Array([c, -s, 0, 0, s, c, 0, 0, 0, 0, scale, 0, x, y, z, 1])
 }
+/** Puts a model standing on a slope, nose up when `slope` is positive (radians). */
+export function pitched(x: number, y: number, z: number, heading: number, slope: number): Matrix {
+  const c = Math.cos(slope), s = Math.sin(slope)
+  return multiply(placed(x, y, z, heading), [1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1])
+}
+/** The other way round, for a rotation alone. */
+export function undone(m: Matrix): Matrix { return m.map((_, k) => m[(k & 3) * 4 + (k >> 2)]) }
+export function aimed(m: Matrix, [x, y, z]: readonly number[]) { return [0, 1, 2].map((r) => m[r] * x + m[4 + r] * y + m[8 + r] * z) }
 /** Towards the sun: south-south-east, 41° high. */
 export const SUN = [.42, -.62, .66].map((v) => v / Math.hypot(.42, .62, .66))
 /** From metres to the shadow picture, 0 to 1 on each axis, for a square of `half` metres around a point. */
-export function sunlight(x: number, y: number, half: number, depth: number): Matrix {
+export function sunlight(x: number, y: number, z: number, half: number, depth: number): Matrix {
   const f = SUN.map((v) => -v), l = Math.hypot(f[0], f[1]), r = [f[1] / l, -f[0] / l, 0]
   const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], m = new Float64Array(16)
   for (let k = 0; k < 3; k++) { m[k * 4] = r[k] / half / 2; m[k * 4 + 1] = u[k] / half / 2; m[k * 4 + 2] = f[k] / depth / 2 }
   m[12] = m[13] = m[14] = .5
   m[15] = 1
-  return moved(m, -x, -y, 0)
+  return moved(m, -x, -y, -z)
 }
