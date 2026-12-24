@@ -9,8 +9,8 @@ export function vehicleZoomRanges(spatial: boolean) {
 /** Smaller icons in the network overview, where dozens of vehicles share the city centre. */
 export function vehicleIconSize(spatial: boolean): ExpressionSpecification {
   const size = (normal: number, chosen: number): ExpressionSpecification => ['case', ['==', ['get', 'selected'], true], chosen, normal]
-  const stops = [11, size(.42, .75), 13, size(.58, .9), 15, size(.88, 1.12)] as const
+  const stops = [11, size(.55, .98), 13, size(.75, 1.17), 15, size(1.14, 1.46)] as const
   return spatial
-    ? ['interpolate', ['linear'], ['zoom'], ...stops, 16, size(.88, 1.12), VEHICLE_DETAIL_ZOOM, size(1.03, 1.26)]
+    ? ['interpolate', ['linear'], ['zoom'], ...stops, 16, size(1.14, 1.46), VEHICLE_DETAIL_ZOOM, size(1.34, 1.64)]
     : ['interpolate', ['linear'], ['zoom'], ...stops]
 }

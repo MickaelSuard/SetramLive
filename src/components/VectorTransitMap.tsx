@@ -1,5 +1,5 @@
 import { LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
-import type { FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl'
+import type { FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, SymbolLayerSpecification } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
@@ -13,7 +13,7 @@ import { VEHICLE_DETAIL_ZOOM, vehicleIconSize, vehicleZoomRanges } from '../util
 import { MapControls } from './MapControls'
 import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
 import type { TransitMapProps } from './TransitMap'
-import { vehiclePictogram, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
+import { BEAK_OFFSET, vehicleBeak, vehiclePictogram, VEHICLE_BEAKS, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 const CENTER = coordinates(DEFAULT_CENTER)
@@ -22,6 +22,7 @@ const BUILDINGS = 'building-3d'
 const STOP_LAYER = 'setram-stops'
 const STOP_NAMES = 'setram-stop-names'
 const VEHICLE_LAYER = 'setram-vehicles'
+const VEHICLE_LABELS = 'setram-vehicle-labels'
 const ROUTE_LAYER = 'setram-routes'
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
@@ -38,6 +39,7 @@ export function VectorTransitMap(props: VectorProps) {
   const boardingScenes = useRef(new Map<string, GLMarker>())
   const flatZoom = useRef(HOME_ZOOM)
   const actions = useRef(props)
+  const modelsDrawn = useRef(false)
   const [ready, setReady] = useState(false)
   const [mode, setMode] = useState<Mode>('2D')
   const [stopOptions, setStopOptions] = useState<Stop[]>([])
@@ -102,7 +104,7 @@ export function VectorTransitMap(props: VectorProps) {
       const zoom = map.getZoom()
       const spatial = map.getLayoutProperty(VEHICLE_MODELS, 'visibility') === 'visible'
       const { iconMax } = vehicleZoomRanges(spatial)
-      const layers = ['setram-vehicle-labels', STOP_LAYER, zoom < iconMax ? VEHICLE_PICTOGRAMS : VEHICLE_MODELS]
+      const layers = [VEHICLE_LABELS, STOP_LAYER, zoom < iconMax ? VEHICLE_PICTOGRAMS : VEHICLE_MODELS]
       // Overview icons are smaller than a fingertip: look precisely first, then take the nearest one around.
       for (const reach of [5, 16]) {
         const features = map.queryRenderedFeatures([[x - reach, y - reach], [x + reach, y + reach]], { layers })
@@ -183,12 +185,29 @@ export function VectorTransitMap(props: VectorProps) {
     if (!ready || !map) return
     const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(mode === '3D' ? vehicleMapPosition(vehicle) : vehicle, {
       key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
-      icon: vehiclePictogram(map, vehicleKind(vehicle), vehicle.route?.color, vehicle.bearing !== undefined, vehicleIsBoarding(vehicle)), rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
+      icon: vehiclePictogram(map, vehicleKind(vehicle), vehicle.route?.color, vehicle.route?.shortName, vehicleIsBoarding(vehicle)),
+      beak: vehicle.bearing === undefined ? '' : vehicleBeak(map, vehicle.route?.color), rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
-    const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: mode === '3D'
-      ? animatedVehicles.flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId, vehicle.trail)) : [] }
-    map.getSource<GeoJSONSource>(VEHICLE_MODELS)?.setData(models)
+  }, [ready, animatedVehicles, selectedVehicleId, mode])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    function draw() {
+      if (!map) return
+      // Volumes are detailed: build only those on screen, once close enough to replace the icons.
+      const near = mode === '3D' && map.getZoom() > VEHICLE_DETAIL_ZOOM - .25 ? around(map.getBounds()) : undefined
+      const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: near ? animatedVehicles
+        .filter((vehicle) => near.contains(coordinates(vehicle)))
+        .flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId, vehicle.trail)) : [] }
+      if (!models.features.length && !modelsDrawn.current) return
+      modelsDrawn.current = models.features.length > 0
+      map.getSource<GeoJSONSource>(VEHICLE_MODELS)?.setData(models)
+    }
+    draw()
+    map.on('moveend', draw)
+    return () => { map.off('moveend', draw) }
   }, [ready, animatedVehicles, selectedVehicleId, mode])
 
   useEffect(() => {
@@ -340,8 +359,11 @@ export function VectorTransitMap(props: VectorProps) {
     const spatial = next === '3D'
     if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_MODELS, 'visibility', spatial ? 'visible' : 'none')
-    map.setLayerZoomRange(VEHICLE_PICTOGRAMS, 0, vehicleZoomRanges(spatial).iconMax)
-    map.setLayoutProperty(VEHICLE_PICTOGRAMS, 'icon-size', vehicleIconSize(spatial))
+    map.setLayoutProperty(VEHICLE_LABELS, 'visibility', spatial ? 'visible' : 'none')
+    for (const id of [VEHICLE_BEAKS, VEHICLE_PICTOGRAMS]) {
+      map.setLayerZoomRange(id, 0, vehicleZoomRanges(spatial).iconMax)
+      map.setLayoutProperty(id, 'icon-size', vehicleIconSize(spatial))
+    }
     if (spatial) {
       flatZoom.current = map.getZoom()
       map.setMaxPitch(65)
@@ -423,16 +445,18 @@ function addLayers(map: GLMap) {
       'fill-extrusion-base': ['get', 'base'], 'fill-extrusion-vertical-gradient': true,
       'fill-extrusion-opacity': 1,
   } })
-  map.addLayer({ id: VEHICLE_PICTOGRAMS, type: 'symbol', source: VEHICLE_LAYER, layout: {
-    'icon-image': ['get', 'icon'], 'icon-rotate': ['get', 'rotation'],
-    'icon-size': vehicleIconSize(false),
-    'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'viewport', 'icon-allow-overlap': true,
-    'icon-ignore-placement': true, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 2, 1],
-  } })
+  const icons = { 'icon-size': vehicleIconSize(false), 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+    'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 2, 1] } satisfies SymbolLayerSpecification['layout']
+  // Lying on the road, not facing the screen: on a tilted map, only this keeps the beak along its street while it turns.
+  map.addLayer({ id: VEHICLE_BEAKS, type: 'symbol', source: VEHICLE_LAYER, layout: { ...icons,
+    'icon-image': ['get', 'beak'], 'icon-offset': [BEAK_OFFSET, 0], 'icon-rotate': ['get', 'rotation'], 'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map' } })
+  map.addLayer({ id: VEHICLE_PICTOGRAMS, type: 'symbol', source: VEHICLE_LAYER, layout: { ...icons,
+    'icon-image': ['get', 'icon'], 'icon-rotation-alignment': 'viewport', 'icon-pitch-alignment': 'viewport' } })
 
-  map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, minzoom: 11.5, layout: {
-    'text-field': ['get', 'route'], 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
-    'text-offset': ['interpolate', ['linear'], ['zoom'], 11, ['literal', [0, 1.1]], 13, ['literal', [0, 1.35]], 15, ['literal', [0, 1.9]]], 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
+  // The icons carry their line; the volumes that replace them close up need a label.
+  map.addLayer({ id: VEHICLE_LABELS, type: 'symbol', source: VEHICLE_LAYER, minzoom: vehicleZoomRanges(true).volumeMin, layout: {
+    visibility: 'none', 'text-field': ['get', 'route'], 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
+    'text-offset': [0, 1.9], 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
   }, paint: { 'text-color': '#172b43', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
 }
 
@@ -453,6 +477,13 @@ function coveredHeight(map: GLMap) {
 }
 
 function focusOffset(map: GLMap): [number, number] { return [0, -coveredHeight(map) / 2] }
+
+/** The area on screen and a little more, for vehicles about to enter it. */
+function around(bounds: LngLatBounds) {
+  const west = bounds.getWest(), east = bounds.getEast(), south = bounds.getSouth(), north = bounds.getNorth()
+  const x = (east - west) * .15, y = (north - south) * .15
+  return new LngLatBounds([west - x, south - y], [east + x, north + y])
+}
 
 function coordinates({ lng, lat }: LatLng): [number, number] { return [lng, lat] }
 function point(location: LatLng, properties: Record<string, string | number | boolean>) {

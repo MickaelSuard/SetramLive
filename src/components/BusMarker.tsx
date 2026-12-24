@@ -21,21 +21,17 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
   const kind = vehicleKind(vehicle)
   const bearing = Number.isFinite(vehicle.bearing) ? vehicle.bearing : undefined
   const routeColor = vehicle.route?.color ?? UNASSIGNED_COLOR
-  const textColor = vehicle.route?.textColor ?? '#ffffff'
   const icon = useMemo(
     () =>
       divIcon({
         className: 'setram-vehicle-icon',
         html: `<span class="setram-vehicle-marker ${selected ? 'setram-vehicle-marker--selected' : ''}">
-          <span class="setram-vehicle-pictogram" style="transform:rotate(${bearing === undefined ? 0 : bearing - 90}deg)">${vehiclePictogramSvg(kind, bearing !== undefined, boarding, routeColor)}${boarding ? `<span class="vehicle-boarding" aria-hidden="true">${boardingMarkup}</span>` : ''}</span>
-          <span class="setram-vehicle-route" style="background:${escapeHtml(
-            routeColor,
-          )};color:${escapeHtml(textColor)}">${escapeHtml(routeLabel)}</span>
+          <span class="setram-vehicle-pictogram">${vehiclePictogramSvg(kind, bearing, boarding, routeColor, vehicle.route?.shortName)}${boarding ? `<span class="vehicle-boarding" aria-hidden="true">${boardingMarkup}</span>` : ''}</span>
         </span>`,
         iconSize: [52, 58],
         iconAnchor: [26, 29],
       }),
-    [bearing, boarding, kind, routeColor, routeLabel, selected, textColor],
+    [bearing, boarding, kind, routeColor, selected, vehicle.route?.shortName],
   )
   const eventHandlers = useMemo(
     () => ({
@@ -57,17 +53,3 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
     />
   )
 })
-
-function escapeHtml(value: string) {
-  return value.replace(
-    /[&<>"']/g,
-    (character) =>
-      ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#039;',
-      })[character] ?? character,
-  )
-}

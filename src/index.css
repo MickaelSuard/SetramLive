@@ -228,7 +228,6 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 .setram-vehicle-marker:hover, .setram-vehicle-marker--selected { transform: scale(1.13); }
 .leaflet-container[data-overview] .setram-vehicle-marker:not(.setram-vehicle-marker--selected) { scale: .6; }
 .setram-vehicle-marker svg { filter: drop-shadow(0 1px 2px #0005); }
-.setram-vehicle-route { display: block; max-width: 44px; margin-top: 2px; overflow: hidden; padding: 2px 5px; border-radius: 6px; font-size: 10px; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
   .leaflet-zoom-animated, .leaflet-fade-anim .leaflet-popup, .panel { transition: none; }
 }

@@ -6,3 +6,9 @@ export function mix(color: string, other: string, amount: number) {
 
 /** Vehicles without a known line (depot runs, unlisted trips). */
 export const UNASSIGNED_COLOR = '#76828a'
+
+/** Dark or white text, whichever reads better on the colour. */
+export function inkOn(color: string) {
+  const value = Number.parseInt(color.slice(1), 16)
+  return .3 * (value >> 16) + .59 * (value >> 8 & 255) + .11 * (value & 255) > 150 ? '#14201c' : '#ffffff'
+}

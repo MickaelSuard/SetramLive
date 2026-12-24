@@ -15,11 +15,25 @@ test('dans une courbe connue la caisse avant et la caisse arrière suivent des a
   assert.ok(front[0] > front[1] && rear[0] < rear[1])
 })
 
-test('le braquage modifie les pneus avant sans déplacer l’essieu arrière', () => {
-  const tyres = vehicle => vehicleGeometry(vehicle).filter(f => f.properties.part === 'wheels')
-  const straight = tyres(bus), turned = tyres({ ...bus, steering: 26 })
-  assert.deepEqual(straight[0], turned[0])
-  assert.notDeepEqual(straight[1], turned[1])
+test('le braquage tourne les roues avant sans déplacer l’essieu arrière', () => {
+  const tyres = (vehicle, front) => vehicleGeometry(vehicle).filter(f => f.properties.part === 'wheels' && (f.geometry.coordinates[0][0][1] > bus.lat) === front)
+  const turned = { ...bus, steering: 26 }
+  assert.deepEqual(tyres(bus, false), tyres(turned, false))
+  assert.notDeepEqual(tyres(bus, true), tyres(turned, true))
+})
+
+test('les roues du bus sont rondes, posées au sol et dégagées par le passage de roue', () => {
+  const parts = vehicleGeometry(bus), tyres = parts.filter(f => f.properties.part === 'wheels')
+  const height = Math.max(...tyres.map(f => f.properties.height)), base = Math.min(...tyres.map(f => f.properties.base))
+  assert.ok(base < .05 && Math.abs(height - 2 * .52 * 1.75) < .05)
+  const spans = tyres.map(f => f.properties.height - f.properties.base)
+  assert.ok(Math.min(...spans) < Math.max(...spans) * .5, 'plus basses aux bords qu’au milieu')
+  const along = f => f.geometry.coordinates[0].map(([, lat]) => (lat - bus.lat) * 111320 / 1.75), middle = f => (Math.min(...along(f)) + Math.max(...along(f))) / 2
+  for (const axle of [-2.85, 3.05]) for (const f of parts.filter(f => f.properties.part === 'body' && Math.abs(middle(f) - axle) < .1 && Math.max(...along(f)) - Math.min(...along(f)) < 1)) assert.ok(f.properties.base > height)
+})
+
+test('un bus reste assez léger pour être animé', () => {
+  assert.ok(vehicleGeometry({ ...bus, dwelling: true }).length < 190)
 })
 
 test('le repère sur la roue avance en fonction de la distance parcourue', () => {
@@ -74,8 +88,9 @@ const ranges = (polygon) => [0, 1].map((axis) => {
 test('bus et tram ont des silhouettes et des carrosseries distinctes', () => {
   assert.equal(vehicleKind(bus), 'bus')
   assert.equal(vehicleKind(tram), 'tram')
-  assert.equal(bodies(bus).length, 1)
   assert.equal(bodies(tram).length, 3)
+  assert.ok(vehicleGeometry(bus).some(({ properties }) => properties.part === 'wheels'))
+  assert.ok(!vehicleGeometry(tram).some(({ properties }) => properties.part === 'wheels'))
   assert.ok(vehicleGeometry(tram).some(({ properties }) => properties.part === 'pantograph'))
 })
 

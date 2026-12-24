@@ -5,7 +5,7 @@ Application React + TypeScript + Tailwind CSS pour visualiser les véhicules SET
 ## Fonctionnalités
 
 - Carte vectorielle 2D et 3D avec MapLibre et OpenFreeMap. La 3D incline la carte et affiche les bâtiments en volume lorsqu’ils sont disponibles ; une carte raster 2D prend le relais si WebGL ou le fond vectoriel ne démarre pas.
-- Pictogrammes de bus et de tram en 2D, à la couleur de leur ligne (gris si la ligne est inconnue) ; maquettes en volume orientées par le cap GTFS-RT en 3D. Les maquettes sont agrandies pour rester lisibles, sans modifier la position du véhicule. Au zoom éloigné, les pictogrammes prennent le relais.
+- Pictogrammes de bus et de tram vus de face, toujours droits, avec leur numéro et la couleur de leur ligne (gris si la ligne est inconnue) ; un bec indique la direction ; maquettes en volume orientées par le cap GTFS-RT en 3D. Les maquettes sont agrandies pour rester lisibles, sans modifier la position du véhicule. Au zoom éloigné, les pictogrammes prennent le relais.
 - Positions GTFS-RT VehiclePosition demandées juste après chaque publication du flux (toutes les 10 secondes), en pause quand l’onglet est caché.
 - Arrêts, lignes, couleurs et tracés chargés depuis le GTFS statique SETRAM.
 - Nouvel essai automatique si le GTFS statique ou le temps réel ne répond pas.
