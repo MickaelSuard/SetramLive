@@ -2,8 +2,9 @@ import type { ServiceCalendar, StaticNetwork, TripStop } from '../types/transit'
 import { alignLiveStops } from './livePassages.ts'
 import type { LiveTrip } from './livePassages'
 
-export type StopTime = { dueAt: number; live: boolean; skipped?: boolean }
-export type Passage = { tripId: string; routeId: string; headsign?: string; dueAt: number; live: boolean; canceled?: boolean }
+/** `planned` is the published time, given next to a prediction. */
+export type StopTime = { dueAt: number; live: boolean; skipped?: boolean; planned?: number }
+export type Passage = { tripId: string; routeId: string; headsign?: string; dueAt: number; live: boolean; canceled?: boolean; planned?: number }
 type ServiceDay = { date: string; weekday: number; start: number }
 type Timetabled = Pick<StaticNetwork, 'tripsById' | 'tripStopsByTripId' | 'timetable'> & Partial<Pick<StaticNetwork, 'stopsById'>>
 
@@ -64,9 +65,10 @@ export function tripStopTimes(network: Timetabled, tripId: string, now: number, 
   return pattern.map((_, i) => {
     const stop = predicted[i]
     if (stop?.skipped) return { dueAt: stop.dueAt ?? 0, live: true, skipped: true }
-    if (stop?.dueAt) return { dueAt: stop.dueAt, live: true }
-    const planned = timesAt === undefined ? -1 : network.timetable.times[timesAt + i]
-    return start !== undefined && planned >= 0 ? { dueAt: start + planned, live: false } : undefined
+    const seconds = timesAt === undefined ? -1 : network.timetable.times[timesAt + i]
+    const planned = start !== undefined && seconds >= 0 ? start + seconds : undefined
+    if (stop?.dueAt) return { dueAt: stop.dueAt, live: true, ...(planned === undefined ? {} : { planned }) }
+    return planned === undefined ? undefined : { dueAt: planned, live: false }
   })
 }
 
@@ -112,6 +114,7 @@ export function stopPassages(network: Timetabled, stopId: string, now: number, l
           const dueAt = isLive && stop?.dueAt ? stop.dueAt : due
           if (dueAt < now - 20 || dueAt > now + horizon) continue
           passages.push({ tripId, routeId: trip.routeId, headsign: stops[i].headsign, dueAt, live: Boolean(isLive && stop?.dueAt),
+            ...(isLive && stop?.dueAt ? { planned: due } : {}),
             ...(isLive && update?.canceled ? { canceled: true } : {}) })
         }
       }

@@ -63,7 +63,7 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
         setState(current => {
           const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
           return { ...current, fleet, fetchedAt, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
-            error: 'Positions en direct indisponibles, nouvel essai automatique.', isRefreshing: false }
+            error: 'Positions indisponibles, nouvel essai automatique.', isRefreshing: false }
         })
       }
     }

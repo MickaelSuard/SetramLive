@@ -1,6 +1,6 @@
 import { Layers } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { SETRAM_DATASET_URL } from '../constants/endpoints'
+import { DATASET_URL } from '../constants/endpoints'
 
 type DisplayMenuProps = {
   mode: '2D' | '3D'
@@ -41,7 +41,7 @@ export function DisplayMenu({ mode, canTilt, showStops, showRoutes, onMode, onTo
           <label><span>Arrêts<small>visibles en zoomant</small></span><input type="checkbox" role="switch" checked={showStops} onChange={onToggleStops} /></label>
           <label><span>Tracés des lignes</span><input type="checkbox" role="switch" checked={showRoutes} onChange={onToggleRoutes} /></label>
           <button type="button" className="text-button" onClick={onReset}>Réinitialiser l’affichage</button>
-          <a href={SETRAM_DATASET_URL} target="_blank" rel="noreferrer">Données ouvertes SETRAM ↗</a>
+          <a href={DATASET_URL} target="_blank" rel="noreferrer"><span>Site indépendant<small>Source des données : SETRAM ↗</small></span></a>
         </div>
       )}
     </div>

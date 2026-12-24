@@ -9,7 +9,7 @@ export const STATIC_GTFS_URL =
 export const TRIP_UPDATES_URL =
   'https://proxy.transport.data.gouv.fr/resource/setram-lemans-gtfs-rt-trip-update'
 
-export const SETRAM_DATASET_URL =
+export const DATASET_URL =
   'https://transport.data.gouv.fr/datasets/gtfs-du-reseau-des-transports-bus-et-tramway-setram-circulant-sur-le-territoire-le-mans-metropole'
 
 export const DEFAULT_CENTER: LatLng = {

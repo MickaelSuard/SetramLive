@@ -134,5 +134,7 @@ export function drawnVehicle({ fixes, playhead, vehicle }: Timeline): Vehicle & 
   const moved = metresBetween({ lat, lng }, from.position)
   // Line and destination of the trip under way at that moment, once known.
   const shown = from.vehicle.route && from.vehicle.tripId !== vehicle.tripId ? from.vehicle : vehicle
-  return { ...shown, signalLost: vehicle.signalLost, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: from.vehicle.speed, lat, lng, bearing, alongRoute }
+  // The next stop at that moment, not the one half a minute later.
+  const upcomingStops = shown === vehicle && from.vehicle.tripId === vehicle.tripId ? from.vehicle.upcomingStops ?? vehicle.upcomingStops : shown.upcomingStops
+  return { ...shown, upcomingStops, signalLost: vehicle.signalLost, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: from.vehicle.speed, lat, lng, bearing, alongRoute }
 }

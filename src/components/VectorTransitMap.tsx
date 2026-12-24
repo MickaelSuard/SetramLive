@@ -1,15 +1,19 @@
-import { LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
-import type { FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, SymbolLayerSpecification } from 'maplibre-gl'
+import { LngLat, LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
+import type { ExpressionSpecification, FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, SkySpecification, SymbolLayerSpecification } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
-import { followFraction } from '../utils/cameraFollow'
+import { CAB_FOV, CAB_MAX_ZOOM, CAB_PITCH, cabCamera, glide, inSight } from '../utils/cabCamera'
+import type { CabView } from '../utils/cabCamera'
+import { centerKeeping, followFraction } from '../utils/cameraFollow'
 import type { LatLng, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
 import { stopsAtZoom } from '../utils/visibleStops'
 import { VEHICLE_DETAIL_ZOOM, vehicleIconSize, vehicleZoomRanges } from '../utils/vehicleZoom'
 
+import { CabBuildings, CAB_BUILDINGS } from './cabBuildings'
+import { CabPanel } from './CabPanel'
 import { MapControls } from './MapControls'
 import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
 import type { TransitMapProps } from './TransitMap'
@@ -18,23 +22,35 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 const CENTER = coordinates(DEFAULT_CENTER)
 const HOME_ZOOM = 12.6
+const MAX_ZOOM = 19
+const MAX_PITCH = 65
+const TILT = 53
+const PAUSE_DRAG_PX = 28
 const BUILDINGS = 'building-3d'
 const STOP_LAYER = 'setram-stops'
 const STOP_NAMES = 'setram-stop-names'
 const VEHICLE_LAYER = 'setram-vehicles'
 const VEHICLE_LABELS = 'setram-vehicle-labels'
 const ROUTE_LAYER = 'setram-routes'
+/** Above the horizon in the driver's view; the style has no sky of its own. */
+const SKY: SkySpecification = { 'sky-color': '#9cc7e8', 'horizon-color': '#e6f0f4', 'fog-color': '#e6f0f4', 'fog-ground-blend': .75, 'horizon-fog-blend': .6, 'sky-horizon-blend': .8, 'atmosphere-blend': 0 }
+const NO_SKY: SkySpecification = { 'atmosphere-blend': 0 }
+const CAB_PAVEMENT = 'setram-cab-pavement'
+const CAB_ROAD = 'setram-cab-road'
+const CAB_MARKING = 'setram-cab-marking'
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
 type Mode = '2D' | '3D'
-type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode }
+type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; cab: boolean; onExitCab: () => void }
 
 export function VectorTransitMap(props: VectorProps) {
-  const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
+  const { cab, network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
   const pointerOnMap = useRef(false)
+  /** The camera has reached the followed vehicle: zooming, turning or tilting must not lose it. */
+  const holding = useRef(false)
   const displays = useRef(new Map<string, { marker: GLMarker; element: HTMLButtonElement; signature: string }>())
   const boardingScenes = useRef(new Map<string, GLMarker>())
   const flatZoom = useRef(HOME_ZOOM)
@@ -53,6 +69,7 @@ export function VectorTransitMap(props: VectorProps) {
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(followedVehicle ?? selectedVehicle)
+  const drivenVehicle = useRef(followedVehicle)
   const routeShapes = useMemo(() => selectedRouteId ? network?.shapes.filter(({ routeId }) => routeId === selectedRouteId) : network?.shapes, [network, selectedRouteId])
   const routePoints = useMemo(() => selectedRouteId ? routeShapes?.flatMap(({ points }) => points) : undefined, [routeShapes, selectedRouteId])
 
@@ -63,7 +80,10 @@ export function VectorTransitMap(props: VectorProps) {
     const fold = window.setTimeout(() => frame.current?.querySelector('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show'), 6000)
     return () => window.clearTimeout(fold)
   }, [ready])
-  useEffect(() => { selectedPoint.current = followedVehicle ?? selectedVehicle }, [followedVehicle, selectedVehicle])
+  useEffect(() => {
+    selectedPoint.current = followedVehicle ?? selectedVehicle
+    drivenVehicle.current = followedVehicle
+  }, [followedVehicle, selectedVehicle])
   useEffect(() => { selectedStopPoint.current = selectedStop }, [selectedStop])
 
   useEffect(() => {
@@ -73,7 +93,7 @@ export function VectorTransitMap(props: VectorProps) {
     let map: GLMap
     try {
       map = new GLMap({ container: container.current, style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER,
-        zoom: HOME_ZOOM, minZoom: 10, maxZoom: 19, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
+        zoom: HOME_ZOOM, minZoom: 10, maxZoom: MAX_ZOOM, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
         touchPitch: false, renderWorldCopies: false })
     } catch {
       onUnavailable()
@@ -117,12 +137,38 @@ export function VectorTransitMap(props: VectorProps) {
     }
     map.on('mousemove', (event) => { map.getCanvas().style.cursor = hit(event) ? 'pointer' : '' })
     const pointerEvents = new AbortController()
-    map.getCanvas().addEventListener('pointerdown', () => { pointerOnMap.current = true }, { signal: pointerEvents.signal })
-    const endPointer = () => { pointerOnMap.current = false }
+    let fingers = 0, several = false
+    let origin = { x: 0, y: 0 }
+    // Fingers count wherever they land: one of a pinch often ends up on the sheet.
+    window.addEventListener('pointerdown', ({ clientX, clientY, target }) => {
+      if (target === map.getCanvas()) {
+        if (!pointerOnMap.current) origin = { x: clientX, y: clientY }
+        pointerOnMap.current = true
+      }
+      fingers += 1
+      several ||= fingers > 1
+    }, { signal: pointerEvents.signal, capture: true })
+    const endPointer = (event?: Event) => {
+      fingers = event instanceof PointerEvent ? Math.max(0, fingers - 1) : 0
+      if (fingers) return
+      several = false
+      pointerOnMap.current = false
+    }
     window.addEventListener('pointerup', endPointer, { signal: pointerEvents.signal })
     window.addEventListener('pointercancel', endPointer, { signal: pointerEvents.signal })
     window.addEventListener('blur', endPointer, { signal: pointerEvents.signal })
-    map.on('dragstart', () => actions.current.onPauseFollow())
+    map.on('drag', ({ originalEvent }) => {
+      // A pinch also drags the map, and a finger is never quite still: only a real one-finger drag leaves the vehicle.
+      const at = originalEvent && 'touches' in originalEvent ? originalEvent.touches[0] : originalEvent as MouseEvent | undefined
+      if (at && !several && Math.hypot(at.clientX - origin.x, at.clientY - origin.y) > PAUSE_DRAG_PX) actions.current.onPauseFollow()
+    })
+    map.transformCameraUpdate = ({ zoom, bearing, pitch }) => {
+      const vehicle = selectedPoint.current
+      const turned = several || zoom !== map.getZoom() || bearing !== map.getBearing() || pitch !== map.getPitch()
+      if (!holding.current || !vehicle || !turned) return {}
+      const { lng, lat } = centerKeeping(vehicle, -focusOffset(map)[1], { zoom, bearing, pitch }, map.getContainer().clientHeight)
+      return { center: new LngLat(lng, lat) }
+    }
     map.on('click', (event) => {
       const feature = hit(event)
       const id = feature?.properties.key
@@ -160,11 +206,19 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
+    let shown = ''
+    let updated = -Infinity
     function update() {
-      if (!map) return
+      // The driver's camera moves on every frame: a stop can wait half a second to appear.
+      if (!map || cab && performance.now() - updated < 500) return
+      updated = performance.now()
       const bounds = map.getBounds()
       const stops = network && showStops ? stopsAtZoom(network, map.getZoom(), selectedRouteId, (stop) => bounds.contains(coordinates(stop))) : []
       if (selectedStop && !stops.includes(selectedStop)) stops.push(selectedStop)
+      // Following a vehicle moves the map on every frame: the stops in view seldom change.
+      const key = stops.map(({ id }) => id).join()
+      if (shown === `${key}.`) return
+      shown = `${key}.`
       setStopOptions(stops)
       // Name a station once, not at each of its platforms; the chosen stop always keeps its name.
       const named = new Set(selectedStop ? [selectedStop.name] : [])
@@ -178,50 +232,60 @@ export function VectorTransitMap(props: VectorProps) {
     update()
     map.on('moveend', update)
     return () => { map.off('moveend', update) }
-  }, [ready, network, showStops, selectedStop, selectedRouteId])
+  }, [ready, network, showStops, selectedStop, selectedRouteId, cab])
 
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
     const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: animatedVehicles.map((vehicle) => point(mode === '3D' ? vehicleMapPosition(vehicle) : vehicle, {
-      key: vehicle.id, route: vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
+      key: vehicle.id, route: cab && vehicle.id === selectedVehicleId ? '' : vehicle.route?.shortName ?? '·', selected: vehicle.id === selectedVehicleId,
       icon: vehiclePictogram(map, vehicleKind(vehicle), vehicle.route?.color, vehicle.route?.shortName, vehicleIsBoarding(vehicle)),
       beak: vehicle.bearing === undefined ? '' : vehicleBeak(map, vehicle.route?.color), rotation: vehicle.bearing === undefined ? 0 : vehicle.bearing - 90,
     })) }
     map.getSource<GeoJSONSource>(VEHICLE_LAYER)?.setData(data)
-  }, [ready, animatedVehicles, selectedVehicleId, mode])
+  }, [ready, animatedVehicles, selectedVehicleId, mode, cab])
 
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
+    let covered: LngLatBounds | undefined
     function draw() {
       if (!map) return
       // Volumes are detailed: build only those on screen, once close enough to replace the icons.
-      const near = mode === '3D' && map.getZoom() > VEHICLE_DETAIL_ZOOM - .25 ? around(map.getBounds()) : undefined
+      const near = mode === '3D' && map.getZoom() > VEHICLE_DETAIL_ZOOM - .25 ? cab && selectedPoint.current ? closeTo(selectedPoint.current) : around(map.getBounds()) : undefined
+      covered = near
       const models: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: near ? animatedVehicles
-        .filter((vehicle) => near.contains(coordinates(vehicle)))
+        .filter((vehicle) => near.contains(coordinates(vehicle)) && !(cab && vehicle.id === selectedVehicleId))
         .flatMap((vehicle) => vehicleGeometry(vehicle, vehicle.id === selectedVehicleId, vehicle.trail)) : [] }
       if (!models.features.length && !modelsDrawn.current) return
       modelsDrawn.current = models.features.length > 0
       map.getSource<GeoJSONSource>(VEHICLE_MODELS)?.setData(models)
     }
+    // Positions redraw them 20 times a second already: a moving camera only matters once it leaves the prepared area.
+    function drawIfLeft() {
+      if (!map || cab && covered) return
+      const bounds = map.getBounds()
+      if (map.getZoom() <= VEHICLE_DETAIL_ZOOM - .25 || !covered?.contains(bounds.getNorthEast()) || !covered.contains(bounds.getSouthWest())) draw()
+    }
     draw()
-    map.on('moveend', draw)
-    return () => { map.off('moveend', draw) }
-  }, [ready, animatedVehicles, selectedVehicleId, mode])
+    map.on('moveend', drawIfLeft)
+    return () => { map.off('moveend', drawIfLeft) }
+  }, [ready, animatedVehicles, selectedVehicleId, mode, cab])
 
   useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
     const mounted = displays.current
     const scenes = boardingScenes.current
+    const driven = cab ? animatedVehicles.find(({ id }) => id === selectedVehicleId) : undefined
+    const near = driven ? animatedVehicles.filter((vehicle) => vehicle !== driven && inSight(driven, vehicle)) : animatedVehicles
     function sync() {
       if (!map) return
       const zoom = map.getZoom()
       const bounds = map.getBounds()
       const visible = new Set<string>()
       const activeScenes = new Set<string>()
-      if (zoom >= BOARDING_DETAIL_ZOOM) for (const vehicle of animatedVehicles) {
+      if (zoom >= BOARDING_DETAIL_ZOOM) for (const vehicle of near) {
         if (activeScenes.size >= 16 || !vehicleIsBoarding(vehicle) || !bounds.contains(coordinates(vehicle))) continue
         activeScenes.add(vehicle.id)
         const spatial = mode === '3D'
@@ -249,7 +313,7 @@ export function VectorTransitMap(props: VectorProps) {
       }
       for (const [id, scene] of scenes) if (!activeScenes.has(id)) { scene.remove(); scenes.delete(id) }
       const positions: { x: number; y: number; halfWidth: number }[] = []
-      const candidates = mode === '3D' ? [...animatedVehicles].sort((a, b) => Number(b.id === selectedVehicleId) - Number(a.id === selectedVehicleId)) : []
+      const candidates = mode === '3D' ? [...near].sort((a, b) => Number(b.id === selectedVehicleId) - Number(a.id === selectedVehicleId)) : []
       for (const vehicle of candidates) {
         const selected = vehicle.id === selectedVehicleId
         if (zoom < VEHICLE_DETAIL_ZOOM || (!selected && (!bounds.contains(coordinates(vehicle)) || visible.size >= 16))) continue
@@ -302,22 +366,31 @@ export function VectorTransitMap(props: VectorProps) {
       for (const [id, { marker }] of mounted) if (!visible.has(id)) { marker.remove(); mounted.delete(id) }
     }
     sync()
+    // Behind the wheel, positions already call this 20 times a second.
+    if (cab) return
     map.on('move', sync)
     return () => { map.off('move', sync) }
-  }, [ready, mode, animatedVehicles, selectedVehicleId])
+  }, [ready, mode, animatedVehicles, selectedVehicleId, cab])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!props.following || !ready || !map || !selectedVehicleId || !selectedPoint.current) return
+    if (!props.following || cab || !ready || !map || !selectedVehicleId || !selectedPoint.current) return
     const position = mode === '3D' ? vehicleMapPosition(selectedPoint.current) : selectedPoint.current
     // Follows on from the sheet opening, so the vehicle lands in the visible part of the map.
     map.easeTo({ center: coordinates(position), zoom: Math.max(mode === '3D' ? VEHICLE_DETAIL_ZOOM + .1 : 15, map.getZoom()),
       offset: focusOffset(map), duration: duration() })
-  }, [ready, selectedVehicleId, mode, props.following])
+    const hold = () => { holding.current = true }
+    if (map.isMoving()) map.once('moveend', hold)
+    else hold()
+    return () => {
+      map.off('moveend', hold)
+      holding.current = false
+    }
+  }, [ready, selectedVehicleId, mode, props.following, cab])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!props.following || !ready || !map || !selectedVehicleId) return
+    if (!props.following || cab || !ready || !map || !selectedVehicleId) return
     let raf = 0
     let previous = performance.now()
     function tick(time: number) {
@@ -336,7 +409,71 @@ export function VectorTransitMap(props: VectorProps) {
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [ready, selectedVehicleId, mode, props.following])
+  }, [ready, selectedVehicleId, mode, props.following, cab])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!cab || !ready || !map || mode !== '3D') return
+    const gestures = [map.dragPan, map.dragRotate, map.scrollZoom, map.boxZoom, map.doubleClickZoom, map.touchZoomRotate, map.touchPitch, map.keyboard]
+    for (const gesture of gestures) gesture.disable()
+    map.stop()
+    map.setMaxPitch(CAB_PITCH)
+    map.setMaxZoom(CAB_MAX_ZOOM)
+    map.setSky(SKY)
+    const swap = (driving: boolean) => {
+      for (const id of [CAB_PAVEMENT, CAB_ROAD, CAB_MARKING]) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', driving ? 'visible' : 'none')
+      for (const id of clutter) map.setLayoutProperty(id, 'visibility', driving ? 'none' : 'visible')
+    }
+    // Texts of a whole district pile up towards the horizon, and street names lying on the road cannot be read from
+    // there, yet they take most of the drawing time: keep the stop names only.
+    const clutter = map.getStyle().layers.filter(({ id, type, layout }) => type === 'symbol' && !id.startsWith('setram-') && layout?.visibility !== 'none').map(({ id }) => id)
+    const sharpness = map.getPixelRatio(), angle = map.getVerticalFieldOfView()
+    swap(true)
+    map.setVerticalFieldOfView(CAB_FOV)
+    // The horizon multiplies what there is to draw; everything moves, so fewer pixels go unnoticed.
+    map.setPixelRatio(Math.min(sharpness, 1.5))
+    // Seen from the street, a see-through building shows the road behind it.
+    const seeThrough = map.getLayer(BUILDINGS) && map.getPaintProperty(BUILDINGS, 'fill-extrusion-opacity')
+    if (map.getLayer(BUILDINGS)) map.setPaintProperty(BUILDINGS, 'fill-extrusion-opacity', 1)
+    const city = new CabBuildings(() => { if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', 'none') })
+    map.addLayer(city, VEHICLE_MODELS)
+    let raf = 0
+    let previous = performance.now()
+    let view: CabView | undefined
+    let drawn = ''
+    function tick(time: number) {
+      raf = requestAnimationFrame(tick)
+      const elapsed = time - previous
+      previous = time
+      const vehicle = drivenVehicle.current
+      if (!map || !vehicle) return
+      const { lat, lng } = vehicleFront(vehicle, vehicle.trail)
+      view = glide(view, { lat, lng, bearing: vehicle.bearing ?? (view ? undefined : map.getBearing()) }, elapsed)
+      const height = map.getContainer().clientHeight
+      // At a stop, nothing moves: let the phone rest.
+      const key = `${view.lat.toFixed(7)},${view.lng.toFixed(7)},${view.bearing.toFixed(2)},${height}`
+      if (key === drawn) return
+      drawn = key
+      city.look(view)
+      map.jumpTo(cabCamera(view, height))
+    }
+    raf = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(raf)
+      if (mapRef.current !== map) return
+      for (const gesture of gestures) gesture.enable()
+      map.setSky(NO_SKY)
+      map.removeLayer(CAB_BUILDINGS)
+      if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', 'visible')
+      swap(false)
+      map.setVerticalFieldOfView(angle)
+      map.setPixelRatio(sharpness)
+      if (map.getLayer(BUILDINGS)) map.setPaintProperty(BUILDINGS, 'fill-extrusion-opacity', seeThrough)
+      map.jumpTo({ pitch: TILT, zoom: VEHICLE_DETAIL_ZOOM + .1 })
+      map.setMaxPitch(MAX_PITCH)
+      map.setMaxZoom(MAX_ZOOM)
+    }
+  }, [ready, selectedVehicleId, mode, cab])
 
   useEffect(() => {
     const map = mapRef.current, stop = selectedStopPoint.current
@@ -366,12 +503,12 @@ export function VectorTransitMap(props: VectorProps) {
     }
     if (spatial) {
       flatZoom.current = map.getZoom()
-      map.setMaxPitch(65)
+      map.setMaxPitch(MAX_PITCH)
       map.dragRotate.enable()
       map.touchZoomRotate.enableRotation()
       map.touchPitch.enable()
       map.keyboard.enableRotation()
-      map.jumpTo({ pitch: 53, bearing: -18, zoom: Math.max(15.55, map.getZoom()) })
+      map.jumpTo({ pitch: TILT, bearing: -18, zoom: Math.max(15.55, map.getZoom()) })
     } else {
       map.dragRotate.disable()
       map.touchZoomRotate.disableRotation()
@@ -384,7 +521,7 @@ export function VectorTransitMap(props: VectorProps) {
   }, [ready, mode, props.preferredMode])
 
   return (
-    <div className="transit-map" ref={frame} data-map-ready={ready} data-pitch="0" data-vehicle-renderer={mode === '2D' ? 'pictograms' : 'volumes'} data-bus-count={busCount} data-tram-count={tramCount}>
+    <div className="transit-map" ref={frame} data-map-ready={ready} data-cab={cab} data-pitch="0" data-vehicle-renderer={mode === '2D' ? 'pictograms' : 'volumes'} data-bus-count={busCount} data-tram-count={tramCount}>
       <div className="transit-canvas" ref={container} />
 
       {stopOptions.length > 0 && (
@@ -395,6 +532,7 @@ export function VectorTransitMap(props: VectorProps) {
           {stopOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
       )}
+      {cab && (followedVehicle ?? selectedVehicle) && <CabPanel vehicle={(followedVehicle ?? selectedVehicle)!} onExit={props.onExitCab} />}
       <MapControls onZoomIn={() => mapRef.current?.zoomIn({ duration: duration() })}
         onZoomOut={() => mapRef.current?.zoomOut({ duration: duration() })}
         onRecenter={() => {
@@ -423,9 +561,18 @@ function addLayers(map: GLMap) {
   }
   for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, {
     type: 'geojson', data: EMPTY,
-    ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' } : {}),
+    ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Bâtiments © IGN BD TOPO' } : {}),
   })
   const firstLabel = map.getStyle().layers.find(({ type }) => type === 'symbol')?.id
+  // Streets at their real width, for the driver's view: the basemap stops widening them long before that zoom.
+  const streets = { type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14 } as const
+  const open = ['!=', ['get', 'brunnel'], 'tunnel'] as const
+  const driven = ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service', 'busway'], true, false] as const
+  const marked = ['match', ['get', 'class'], ['primary', 'secondary', 'tertiary'], true, false] as const
+  const layout = { visibility: 'none', 'line-cap': 'round', 'line-join': 'round' } as const
+  map.addLayer({ ...streets, id: CAB_PAVEMENT, filter: ['all', open, driven] as unknown as FilterSpecification, layout, paint: { 'line-color': '#d9d6cf', 'line-width': metres(3.4) } }, firstLabel)
+  map.addLayer({ ...streets, id: CAB_ROAD, filter: ['all', open, driven] as unknown as FilterSpecification, layout, paint: { 'line-color': '#8d949a', 'line-width': metres(0) } }, firstLabel)
+  map.addLayer({ ...streets, id: CAB_MARKING, filter: ['all', open, marked] as unknown as FilterSpecification, layout: { visibility: 'none' }, paint: { 'line-color': '#fff', 'line-width': wide(.16), 'line-dasharray': [18, 24] } }, firstLabel)
   map.addLayer({ id: ROUTE_LAYER, type: 'line', source: ROUTE_LAYER,
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
       'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-color': ['get', 'color'], 'line-opacity': 0.34,
@@ -460,6 +607,16 @@ function addLayers(map: GLMap) {
   }, paint: { 'text-color': '#172b43', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
 }
 
+/** Line width in metres on the ground at the latitude of Le Mans. */
+function wide(width: ExpressionSpecification | number, extra = 0): ExpressionSpecification {
+  const pixels = (zoom: number) => 512 * 2 ** zoom / (40_075_017 * Math.cos(DEFAULT_CENTER.lat * Math.PI / 180))
+  const at = (zoom: number): ExpressionSpecification => ['*', ['+', width, extra], pixels(zoom)]
+  return ['interpolate', ['exponential', 2], ['zoom'], 14, at(14), 23, at(23)]
+}
+function metres(extra: number) {
+  return wide(['match', ['get', 'class'], ['motorway', 'trunk'], 10, 'primary', 8, ['secondary', 'tertiary'], 7, 'service', 3.5, 5.5], extra)
+}
+
 function fit(map: GLMap, points: LatLng[]) {
   const bounds = new LngLatBounds()
   for (const point of points) bounds.extend(coordinates(point))
@@ -484,6 +641,9 @@ function around(bounds: LngLatBounds) {
   const x = (east - west) * .15, y = (north - south) * .15
   return new LngLatBounds([west - x, south - y], [east + x, north + y])
 }
+
+/** Around the vehicle being driven: towards the horizon, the map's own bounds take in half the town. */
+function closeTo({ lat, lng }: LatLng) { return new LngLatBounds([lng - .008, lat - .0055], [lng + .008, lat + .0055]) }
 
 function coordinates({ lng, lat }: LatLng): [number, number] { return [lng, lat] }
 function point(location: LatLng, properties: Record<string, string | number | boolean>) {

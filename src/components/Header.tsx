@@ -1,20 +1,15 @@
 import { TramFront } from 'lucide-react'
-import { formatClock } from '../utils/time'
+import { APP_NAME, APP_TAGLINE } from '../constants/brand'
 
-type HeaderProps = { status: string; feedTimestamp?: number; isRefreshing: boolean; hasError: boolean }
-
-export function Header({ feedTimestamp, isRefreshing, hasError, status }: HeaderProps) {
+/** `status` is given only when something is wrong. */
+export function Header({ status }: { status?: string }) {
   return (
     <header className="setram-header">
       <div className="setram-brand">
         <div className="setram-brand-sign"><TramFront size={21} aria-hidden="true" /></div>
-        <div><h1>SETRAM <em>Live</em></h1><p>Le Mans Métropole</p></div>
+        <div><h1>{APP_NAME}</h1><p>{APP_TAGLINE}</p></div>
       </div>
-
-      <div className="setram-live" data-offline={hasError}>
-        <span className="setram-live-dot" data-refreshing={isRefreshing} aria-hidden="true" />
-        <strong>{status}</strong>{feedTimestamp && <small>{formatClock(feedTimestamp)}</small>}
-      </div>
+      {status && <div className="setram-live"><span className="setram-live-dot" aria-hidden="true" /><strong>{status}</strong></div>}
     </header>
   )
 }

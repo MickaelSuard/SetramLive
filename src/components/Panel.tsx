@@ -8,6 +8,8 @@ type PanelProps = {
   label: string
   head: ReactNode
   floating?: ReactNode
+  /** Leaves the whole map free, as low as the panel goes. */
+  lowered?: boolean
   children: ReactNode
 }
 
@@ -15,12 +17,17 @@ const SHEET = '(max-width: 740px) and (orientation: portrait)'
 const SNAPS: Snap[] = ['peek', 'half', 'full']
 
 /** Side panel on wide screens, bottom sheet dragged between three heights on phones. */
-export function Panel({ detail, label, head, floating, children }: PanelProps) {
+export function Panel({ detail, label, head, floating, lowered = false, children }: PanelProps) {
   const [snap, setSnap] = useState<Snap>('peek')
   const [shown, setShown] = useState(detail)
   if (shown !== detail) {
     setShown(detail)
     setSnap(detail ? 'half' : 'peek')
+  }
+  const [wasLowered, setWasLowered] = useState(lowered)
+  if (wasLowered !== lowered) {
+    setWasLowered(lowered)
+    if (detail) setSnap(lowered ? 'peek' : 'half')
   }
   const panel = useRef<HTMLElement>(null)
   const grip = useRef<HTMLDivElement>(null)

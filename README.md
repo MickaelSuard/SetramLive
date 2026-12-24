@@ -1,6 +1,6 @@
-# SETRAM Live
+# Bus et trams du Mans
 
-Application React + TypeScript + Tailwind CSS pour visualiser les véhicules SETRAM en temps réel au Mans.
+Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les trams du Mans. Site indépendant, sans lien avec l’exploitant du réseau. Le nom de l’application se change dans `src/constants/brand.ts`.
 
 ## Fonctionnalités
 
@@ -29,3 +29,7 @@ npm test
 
 - GTFS-RT véhicules: https://proxy.transport.data.gouv.fr/resource/setram-lemans-gtfs-rt-vehicle-position
 - Jeu de données SETRAM: https://transport.data.gouv.fr/datasets/gtfs-du-reseau-des-transports-bus-et-tramway-setram-circulant-sur-le-territoire-le-mans-metropole
+
+## Bâtiments de la vue conducteur
+
+`public/batiments` vient de la BD TOPO de l’IGN (Licence Ouverte 2.0) : emprise, hauteur, étages et matériaux. Les matériaux absents sont repris des bâtiments voisins ; fenêtres, portes et volets sont dessinés. Pour mettre à jour, voir l’en-tête de `scripts/fetch-buildings.mjs`.

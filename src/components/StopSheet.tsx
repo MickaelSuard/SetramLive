@@ -2,10 +2,12 @@ import { X } from 'lucide-react'
 import { useMemo } from 'react'
 import type { StaticNetwork, Stop, Vehicle } from '../types/transit'
 import type { LiveTrip } from '../utils/livePassages'
+import { minutesLate, punctuality } from '../utils/punctuality'
 import { getStopTransportKind } from '../utils/stopKind'
 import { formatDay, formatTime, formatWait } from '../utils/time'
 import { groupPassages, stopPassages } from '../utils/timetable'
 import type { Passage } from '../utils/timetable'
+import { Delay } from './Delay'
 import { RouteBadge } from './RouteBadge'
 
 const KINDS = { tram: 'Arrêt de tram', bus: 'Arrêt de bus', mixed: 'Arrêt de bus et de tram', unknown: 'Arrêt' }
@@ -43,16 +45,18 @@ export function StopSheet({ stop, network, vehicles, live, now, onSelectVehicle 
           const vehicle = first.canceled ? undefined : vehicleOf(first)
           const day = formatDay(first.dueAt, now)
           const wait = formatWait(first.dueAt, now)
+          const late = minutesLate(first)
           const content = (
             <>
               <RouteBadge route={route} fallback={routeId} />
               <span className="row-main">
                 <strong>{headsign ?? route?.longName ?? 'Destination non précisée'}</strong>
+                {late !== undefined && punctuality(late) !== 'onTime' && <small><Delay minutes={late} /></small>}
                 <small>{later.length ? <>puis {later.map((passage, i) => <span key={passage.dueAt + passage.tripId}>{i > 0 && ', '}<Time passage={passage} /></span>)}</> : 'Dernier départ affiché'}</small>
               </span>
               <span className="passage" data-live={first.live} data-canceled={first.canceled}>
                 <strong><Time passage={first} /></strong>
-                <small>{first.canceled ? 'supprimé' : day ?? wait}</small>
+                <small>{late !== undefined && punctuality(late) !== 'onTime' && <><s aria-label={`Prévu à ${formatTime(first.planned!)}`}>{formatTime(first.planned!)}</s> </>}{first.canceled ? 'supprimé' : day ?? wait}</small>
               </span>
             </>
           )
@@ -73,5 +77,5 @@ function Time({ passage }: { passage: Passage }) {
 }
 
 function Legend() {
-  return <span className="legend"><span className="source" data-live="true">Temps réel</span><span className="source" data-live="false">Prévu</span></span>
+  return <span className="legend"><span className="source" data-live="true">Actualisé</span><span className="source" data-live="false">Prévu</span></span>
 }
