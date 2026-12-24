@@ -11,6 +11,8 @@ import type { TramPose } from '../utils/vehicleModels'
 type AnimatedVehicle = Vehicle & VehiclePosition & { trail?: readonly VehiclePosition[]; steering?: number; wheelPhase?: number; tramPose?: TramPose }
 type WheelState = { position: VehiclePosition; tripId?: string; phase: number; steering: number }
 const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz.
+/** Vehicles need the routes to be set in motion: draw them together, unless the network is slow to come. */
+const NETWORK_WAIT_MS = 6_000
 
 /** Replays every vehicle's confirmed fixes, `DISPLAY_DELAY_MS` late. `shown` picks those to draw; the others keep their history. */
 export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
@@ -21,8 +23,16 @@ export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], trace
   const wheels = useRef(new Map<string, WheelState>())
   const visible = useRef(new Set<string>())
   const changed = useRef(true)
+  const started = useRef(false)
+  const [waited, setWaited] = useState(false)
+  const active = enabled && (waited || Boolean(network))
   const [frame, setFrame] = useState<AnimatedVehicle[]>([])
   const shapes = useMemo(() => new Map(network?.shapes.map(shape => [shape.id, shape])), [network])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setWaited(true), NETWORK_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   useEffect(() => {
     visible.current = new Set(shown.map(({ id }) => id))
@@ -30,7 +40,8 @@ export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], trace
   }, [shown])
 
   useEffect(() => {
-    const prior = timelines.current
+    // Until something is drawn, start again from the latest fix: it can now be placed on its route.
+    const prior = started.current || !network ? timelines.current : new Map<string, Timeline>()
     const next = new Map<string, Timeline>()
     for (const vehicle of vehicles) {
       const old = prior.get(vehicle.id)
@@ -46,9 +57,11 @@ export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], trace
   }, [vehicles, network, shapes])
 
   useEffect(() => {
-    if (!enabled) return
+    if (!active) return
     let raf = 0
-    let last = performance.now()
+    // The first frame goes straight to the right moment, however long the map took to load.
+    let last = started.current ? performance.now() : -Infinity
+    started.current = true
     const drawn = new Map<string, string>()
     const tick = (time: number) => {
       raf = requestAnimationFrame(tick)
@@ -104,7 +117,7 @@ export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], trace
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [traceTrams, enabled, shapes])
+  }, [traceTrams, active, shapes])
 
   return frame
 }

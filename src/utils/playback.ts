@@ -1,5 +1,5 @@
 import type { LatLng, Shape, Vehicle } from '../types/transit'
-import { confirmedSegment, interpolateVehicle, matchTramFix, playbackExpired, tramFallbackBearing } from './vehicle.ts'
+import { confirmedSegment, interpolateVehicle, matchTramFix, pathLeadingTo, playbackExpired, tramFallbackBearing } from './vehicle.ts'
 import type { VehiclePosition } from './vehicle'
 
 /**
@@ -7,6 +7,7 @@ import type { VehiclePosition } from './vehicle'
  * nearly always known, so movement is replayed between two confirmed points instead of waiting or guessing.
  */
 export const DISPLAY_DELAY_MS = 30_000
+const MOVING_KMH = 3
 
 type Fix = {
   /** On the feed's clock, in ms. */
@@ -55,8 +56,15 @@ export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: num
   const rails = rail && geometry?.mappedRails ? shape : undefined
   const begin = (): Timeline | undefined => {
     const match = rails && matchTramFix(rails, vehicle)
-    return rails && !match ? undefined
-      : { vehicle, shapeId, lastReceived: time, playhead: time, fixes: [{ time, vehicle, position: match ?? vehicle, onRails: Boolean(match) }] }
+    if (rails && !match) return undefined
+    const first: Fix = { time, vehicle, position: match ?? vehicle, onRails: Boolean(match) }
+    // Nothing is known yet of the half minute before: let the vehicle drive up to this fix along its route, so that it
+    // moves at once, and at the right moment, instead of waiting there for the next one.
+    const due = Math.max(now, time) - DISPLAY_DELAY_MS
+    const path = shape && time > due && (vehicle.speed ?? 0) > MOVING_KMH
+      ? pathLeadingTo(shape, first.position, vehicle.speed! / 3.6 * (time - due) / 1000, rail, vehicle.bearing) : undefined
+    return path ? { vehicle, shapeId, lastReceived: time, playhead: due, fixes: [{ ...first, time: due, position: path(0) }, { ...first, path }] }
+      : { vehicle, shapeId, lastReceived: time, playhead: time, fixes: [first] }
   }
   if (!old || !last) return begin()
 
@@ -99,8 +107,8 @@ export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: num
 }
 
 /**
- * Moves the playhead towards `target`, never past the last fix. A vehicle seen for the first time starts at its latest
- * fix and plays slowly until the delay is built up; one that fell behind plays a little faster.
+ * Moves the playhead towards `target`, never past the last fix. A vehicle first seen standing, or off any known route,
+ * starts at that fix and plays slowly until the delay is built up; one that fell behind plays a little faster.
  */
 export function advancePlayhead(timeline: Timeline, target: number, elapsed: number) {
   const end = timeline.fixes[timeline.fixes.length - 1].time

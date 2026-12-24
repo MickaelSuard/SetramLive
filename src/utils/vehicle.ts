@@ -161,20 +161,39 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
   }
   if (!forward(start, end)) return undefined
   if (!start || !end) return undefined
-  const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
+  return routeStretch(route, start.offset, end.offset, from, to, rail, ignoreGpsBearing)
+}
+
+/**
+ * The stretch of route a moving vehicle has just covered before its first known fix: the reported speed over the last
+ * 20 s matches the distance really covered within some 15 m. It ends on the fix and never goes past it.
+ */
+export function pathLeadingTo(points: readonly LatLng[], to: VehiclePosition, metres: number, rail = false, heading = to.bearing) {
+  const route = indexRoute(points)
+  const end = projectToRoute(route, to, !rail)
+  if (!end) return undefined
+  // A tram heading the other way than its announced trip did not come from there.
+  if (rail && heading !== undefined && Math.cos((heading - (routePosition(route, end.offset).bearing ?? 0)) * Math.PI / 180) < 0) return undefined
+  const offset = Math.max(0, end.offset - metres)
+  if (end.offset - offset < 1) return undefined
+  return routeStretch(route, offset, end.offset, routePosition(route, offset), to, rail, true)
+}
+
+function routeStretch(route: ReturnType<typeof indexRoute>, startOffset: number, endOffset: number, from: VehiclePosition, to: VehiclePosition, rail: boolean, ignoreGpsBearing: boolean) {
+  const first = routePosition(route, startOffset), last = routePosition(route, endOffset)
   const sample = (offset: number, displacement = 0) => routePosition(route, Math.max(0, Math.min(route.total, offset + displacement)))
   const heading = (offset: number) => {
     const a = sample(offset, -8), b = sample(offset, 8)
     return (Math.atan2((b.lng - a.lng) * route.scale, (b.lat - a.lat) * 111_320) * 180 / Math.PI + 360) % 360
   }
   const diff = (from: number, to: number) => ((to - from + 540) % 360) - 180
-  const startHeading = heading(start.offset), endHeading = heading(end.offset)
+  const startHeading = heading(startOffset), endHeading = heading(endOffset)
   return (t: number) => {
     t = Math.max(0, Math.min(1, t))
-    const offset = start.offset + t * (end.offset - start.offset)
+    const offset = startOffset + t * (endOffset - startOffset)
     const point = sample(offset)
     const enter = Math.max(0, 1 - t * 5), exit = Math.max(0, 1 - (1 - t) * 5)
-    const stationary = rail && end.offset === start.offset
+    const stationary = rail && endOffset === startOffset
     return { ...point, lat: stationary ? from.lat + (to.lat - from.lat) * t : point.lat + (from.lat - first.lat) * enter + (to.lat - last.lat) * exit,
       lng: stationary ? from.lng + (to.lng - from.lng) * t : point.lng + (from.lng - first.lng) * enter + (to.lng - last.lng) * exit,
       bearing: ignoreGpsBearing ? heading(offset) : (heading(offset) + diff(startHeading, from.bearing ?? startHeading) * enter + diff(endHeading, to.bearing ?? endHeading) * exit + 360) % 360,

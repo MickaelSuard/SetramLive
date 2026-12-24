@@ -22,18 +22,22 @@ export function useStaticNetwork() {
     let retry: number | undefined
     let worker: Worker | undefined
 
-    function settle(data?: StaticNetwork, reason?: unknown) {
+    function receive(data: StaticNetwork) {
+      if (alive && pending) setState({ status: 'ready', data })
+    }
+
+    function settle(reason?: unknown) {
       if (!alive || !pending) return
       pending = false
       worker?.terminate()
       worker = undefined
-      if (data) {
+      if (reason === undefined) {
         done = true
-        setState({ status: 'ready', data })
         return
       }
       console.warn('Chargement GTFS impossible', reason)
-      setState({ status: 'error', error: 'Lignes et arrêts indisponibles, nouvel essai automatique.' })
+      // The network kept from the last visit stays usable while trying again.
+      setState((current) => current.data ? current : { status: 'error', error: 'Lignes et arrêts indisponibles, nouvel essai automatique.' })
       retry = window.setTimeout(start, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)])
     }
 
@@ -42,15 +46,15 @@ export function useStaticNetwork() {
       window.clearTimeout(retry)
       pending = true
       if (typeof Worker === 'undefined') {
-        loadStaticNetwork().then((data) => settle(data), (error: unknown) => settle(undefined, error))
+        loadStaticNetwork(receive).then(() => settle(), (error: unknown) => settle(error ?? 'inconnu'))
         return
       }
       worker = new Worker(new URL('../workers/gtfsWorker.ts', import.meta.url), { type: 'module' })
       worker.onmessage = ({ data }: MessageEvent<WorkerResponse>) => {
-        if (data.type === 'static-network-ready') settle(data.data)
-        else settle(undefined, data.error)
+        if (data.type === 'static-network-ready') receive(data.data)
+        else settle(data.type === 'static-network-error' ? data.error : undefined)
       }
-      worker.onerror = (event) => settle(undefined, event.message)
+      worker.onerror = (event) => settle(event.message || 'inconnu')
       worker.postMessage({ type: 'load-static-network' })
     }
 

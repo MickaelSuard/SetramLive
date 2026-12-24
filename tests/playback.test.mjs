@@ -25,11 +25,29 @@ test('en régime établi, le véhicule roule sans pause, 30 s derrière', () => 
   for (const { at, m } of drawn) assert.ok(Math.abs(m - (at - 30) * 7) < 12, `${at} s : ${m} m`)
   drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5, 'aucun arrêt'))
 })
-test('à l’ouverture, le premier relevé s’affiche tout de suite puis le retard se constitue au ralenti', () => {
-  const drawn = play(steady, 0, 120)
-  assert.equal(Math.round(drawn[0].m), 0)
-  const moving = drawn.filter(({ at }) => at > 11)
-  moving.slice(1).forEach(({ m }, i) => assert.ok(m > moving[i].m, `arrêté à ${moving[i].at} s`))
+test('à l’ouverture, le véhicule roule dès la première seconde, déjà 30 s derrière', () => {
+  const drawn = play(steady.slice(6).map(fix => ({ ...fix, speed: 25.2 })), 60, 120)
+  for (const { at, m } of drawn) assert.ok(Math.abs(m - (at - 30) * 7) < 3, `${at} s : ${m} m`)
+  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5, `arrêté à ${drawn[i].at} s`))
+})
+test('à l’ouverture, un véhicule arrêté ou sans tracé connu attend sur son relevé, sans mouvement inventé', () => {
+  for (const [fix, geometry] of [[bus(0, 700, { speed: 0 }), shape], [bus(0, 700), undefined], [bus(0, 700, { lng: .21 }), shape]]) {
+    const timeline = receiveFix(undefined, fix, 1_008_000, 's', geometry)
+    assert.equal(timeline.fixes.length, 1)
+    advancePlayhead(timeline, 978_000, 50)
+    assert.equal(Math.round(metres(drawnVehicle(timeline))), 700)
+  }
+})
+test('à l’ouverture, le trajet reconstitué ne part pas avant le début de la ligne et finit sur le relevé', () => {
+  const timeline = receiveFix(undefined, bus(0, 40), 1_008_000, 's', shape), seen = []
+  for (let ms = 0; ms < 60_000; ms += 50) { advancePlayhead(timeline, 978_000 + ms, 50); seen.push(metres(drawnVehicle(timeline))) }
+  assert.ok(Math.abs(seen[0]) < 1); assert.ok(Math.abs(seen.at(-1) - 40) < .01)
+  assert.ok(seen.every((m, i) => !i || m >= seen[i - 1] - 1e-6) && Math.max(...seen) < 40.01)
+})
+test('à l’ouverture, un tram à contresens de sa course annoncée n’arrive pas du mauvais côté', () => {
+  const rails = { ...shape, mappedRails: true }, tram = bearing => bus(0, 2000, { bearing, route: { type: 'Tram' } })
+  assert.equal(receiveFix(undefined, tram(180), 1_008_000, 's', rails).fixes.length, 1)
+  assert.equal(receiveFix(undefined, tram(0), 1_008_000, 's', rails).fixes.length, 2)
 })
 test('un relevé manquant ne se voit pas', () => {
   const drawn = play(steady.filter((_, i) => i !== 15), 0, 280).filter(({ at }) => at > 150 && at < 220)
@@ -46,8 +64,8 @@ test('un relevé GPS aberrant est sauté', () => {
 })
 test('après une longue absence, l’histoire repart du nouveau relevé', () => {
   const timeline = receive(receive(undefined, bus(0, 0)), bus(180, 1500))
-  assert.equal(timeline.fixes.length, 1)
-  assert.equal(Math.round(metres(drawnVehicle(timeline))), 1500)
+  assert.equal(Math.round(metres(timeline.fixes.at(-1).position)), 1500)
+  assert.ok(metres(drawnVehicle(timeline)) > 1200, 'il arrive sur le nouveau relevé, sans refaire le trajet manqué')
 })
 test('au retour d’un onglet masqué quelques secondes, on reprend au bon moment sans dépasser', () => {
   let timeline = receive(receive(undefined, bus(0, 0)), bus(10, 70))
@@ -86,7 +104,7 @@ test('un tram qui roule à contresens de sa course annoncée est suivi, un relev
   back.playhead = 1_025_000
   assert.ok(Math.abs(metres(drawnVehicle(back)) - 1750) < 5)
   const noise = run([[0, 2000], [10, 2070], [20, 1990], [30, 2210]])
-  assert.deepEqual(noise.fixes.map(fix => Math.round(metres(fix.position))), [2000, 2070, 2210])
+  assert.deepEqual(noise.fixes.slice(-3).map(fix => Math.round(metres(fix.position))), [2000, 2070, 2210])
 })
 test('après deux minutes sans nouvelles au terminus, le départ ne traîne pas l’attente derrière lui', () => {
   const fixes = [bus(0, 0), ...Array.from({ length: 20 }, (_, i) => bus(130 + i * 10, 20 + i * 70))]

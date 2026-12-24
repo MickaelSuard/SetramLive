@@ -10,7 +10,7 @@ Application React + TypeScript + Tailwind CSS pour visualiser les véhicules SET
 - Arrêts, lignes, couleurs et tracés chargés depuis le GTFS statique SETRAM.
 - Nouvel essai automatique si le GTFS statique ou le temps réel ne répond pas.
 - Filtre par ligne et par type, fiche et suivi d’un véhicule avec l’heure de passage à chaque arrêt restant.
-- Positions affichées avec 30 secondes de décalage : le mouvement est rejoué entre deux relevés confirmés, sans attente ni estimation. Les horaires des fiches, eux, sont en temps réel.
+- Positions affichées avec 30 secondes de décalage : le mouvement est rejoué entre deux relevés confirmés, sans dépasser la dernière position connue. À l'ouverture, chaque véhicule arrive sur sa première position en suivant sa ligne, d'après la vitesse transmise. Les horaires des fiches, eux, sont en temps réel.
 - Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
 - Sur téléphone, un volet à trois hauteurs remplace le panneau latéral.
 - Frontend uniquement: aucun backend n'est requis grâce aux en-têtes CORS des flux publics.

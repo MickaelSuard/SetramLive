@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as motion from '../src/utils/vehicle.ts'
 import { findRailPath } from '../src/utils/tramRails.ts'
+import railPaths from '../src/constants/tramRailPaths.json' with { type: 'json' }
 
 const fix=(m,e,t)=>({lat:48+m/111320,lng:.2+e/74500,timestamp:t})
 const rail=[fix(0,0),fix(600,0)]
@@ -44,4 +45,12 @@ test('un écart GPS de rue étroite n’interrompt pas un tram déjà suivi, mai
  assert.ok(matched && Math.abs(matched.lng-.2)<1e-10 && matched.lat>last.lat)
  assert.equal(motion.matchTramFix(rail,fix(240,70,20)),undefined)
  assert.equal(motion.matchTramFix(rail,fix(590,70,20),last),undefined,'430 m en 10 s : invraisemblable')
+})
+
+test('aucune voie cartographiée ne revient sur ses pas : un tram s’y bloquerait ou ferait demi-tour',()=>{
+ const step=(a,b)=>[(b[1]-a[1])*Math.cos(a[0]*Math.PI/180),b[0]-a[0]]
+ for(const [id,path] of Object.entries(railPaths)){
+  const steps=path.slice(1).map((point,i)=>step(path[i],point)).filter(([x,y])=>Math.hypot(x,y)*111320>.3)
+  steps.slice(1).forEach(([x,y],i)=>assert.ok(x*steps[i][0]+y*steps[i][1]>0,`${id} fait demi-tour à l’étape ${i+1}`))
+ }
 })

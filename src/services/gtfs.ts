@@ -31,7 +31,20 @@ const OPTIONAL_FILES = new Set(['calendar.txt', 'calendar_dates.txt'])
 // Generous: the archive weighs about 2.6 MB and may arrive over a slow mobile network.
 const DOWNLOAD_TIMEOUT_MS = 90_000
 
-export async function loadStaticNetwork(): Promise<StaticNetwork> {
+const STORE = 'setram-gtfs'
+
+/** Hands over the network kept from the last visit at once, then the published one if it has changed since. */
+export async function loadStaticNetwork(onNetwork: (network: StaticNetwork) => void) {
+  // Storage can be missing or refused, as in private browsing: every visit then downloads the archive first.
+  const store = await globalThis.caches?.open(STORE).catch(() => undefined)
+  const kept = await store?.match(STATIC_GTFS_URL).then((response) => response?.arrayBuffer()).catch(() => undefined)
+  let saved = kept && new Uint8Array(kept)
+  try {
+    if (saved) onNetwork(readNetwork(saved))
+  } catch {
+    saved = undefined
+  }
+
   const response = await fetch(STATIC_GTFS_URL, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
 
   if (!response.ok) {
@@ -39,6 +52,12 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
   }
 
   const archive = new Uint8Array(await response.arrayBuffer())
+  if (saved?.length === archive.length && archive.every((byte, i) => byte === saved[i])) return
+  onNetwork(readNetwork(archive))
+  await store?.put(STATIC_GTFS_URL, new Response(archive)).catch(() => undefined)
+}
+
+function readNetwork(archive: Uint8Array): StaticNetwork {
   const files = unzipSync(archive, {
     filter: (file) => REQUIRED_FILES.has(file.name) || OPTIONAL_FILES.has(file.name),
   })

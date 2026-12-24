@@ -13,10 +13,8 @@ import { useNow } from './hooks/useNow'
 import { useRealtimeVehicles } from './hooks/useRealtimeVehicles'
 import { useStaticNetwork } from './hooks/useStaticNetwork'
 import { useStoredPreference } from './hooks/useStoredPreference'
-import { DISPLAY_DELAY_MS } from './utils/playback'
 import { formatTime } from './utils/time'
 
-const DELAY_NOTE = `décalé de ${DISPLAY_DELAY_MS / 1000} s`
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
 const isRoute = (value: unknown): value is string | null => value === null || typeof value === 'string'
 const isFilter = (value: unknown): value is FleetFilter => value === 'all' || value === 'Bus' || value === 'Tram'
@@ -83,11 +81,11 @@ function App() {
 
   return (
     <div className="setram-app">
-      <Header feedTimestamp={lastTimestamp} status={status} note={isLive ? `Carte : ${DELAY_NOTE.replace('décalé', 'positions décalées')}` : undefined}
+      <Header feedTimestamp={lastTimestamp} status={status}
         isRefreshing={realtimeState.isRefreshing} hasError={!isLive && realtimeState.status !== 'loading'} />
       <main className="map-pane" aria-label="Carte du réseau">
         <p className="map-live-status" data-live={isLive} role="status">
-          {status}{isLive ? ` · ${DELAY_NOTE}` : lastTimestamp ? ` · ${formatTime(lastTimestamp)}` : ''}
+          {status}{!isLive && lastTimestamp ? ` · ${formatTime(lastTimestamp)}` : ''}
         </p>
         <DisplayMenu mode={mapMode} canTilt={!useFallbackMap} showStops={showStops} showRoutes={showRoutes} onMode={setMapMode}
           onToggleStops={() => setShowStops((current) => !current)} onToggleRoutes={() => setShowRoutes((current) => !current)}
