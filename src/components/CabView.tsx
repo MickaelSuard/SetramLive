@@ -11,40 +11,63 @@ import { RouteBadge } from './RouteBadge'
 
 type CabViewProps = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; onExit: () => void }
 
+/** Phones take the drawing context back when short of memory or left in the background: how often to start again by itself. */
+const RETRIES = 4
+const STEADY_MS = 60_000
+
 /** The driver's seat: drag to look around. */
 export default function CabView({ vehicles, id, network, late, onExit }: CabViewProps) {
   const root = useRef<HTMLDivElement>(null)
   const scene = useRef<CabScene | null>(null)
   const head = useRef(AHEAD)
   const finger = useRef<{ id: number; x: number; y: number } | null>(null)
-  const [status, setStatus] = useState<'loading' | 'ready' | 'broken'>('loading')
+  const [status, setStatus] = useState<'loading' | 'ready' | 'back' | 'lost' | 'broken'>('loading')
+  const losses = useRef(0)
+  const [round, setRound] = useState(0)
   const [turned, setTurned] = useState(false)
   const [touched, setTouched] = useState(false)
   const [speed, setSpeed] = useState(0)
   const vehicle = vehicles.find((one) => one.id === id)
 
+  useEffect(() => { head.current = AHEAD; losses.current = 0 }, [id])
   useEffect(() => {
+    let left = false, lost = false, timer = 0
+    const restart = () => { if (!left) setRound((count) => count + 1) }
+    const recover = () => {
+      if (left || lost) return
+      lost = true
+      window.clearTimeout(timer)
+      if (++losses.current > RETRIES) { setStatus('lost'); return }
+      setStatus('back')
+      // In the background it would be taken back at once.
+      if (document.hidden) document.addEventListener('visibilitychange', restart, { once: true })
+      else timer = window.setTimeout(restart, 300 * losses.current)
+    }
     // A canvas gives its drawing context once: a fresh one each time the seat changes.
     const surface = document.createElement('canvas')
     root.current?.prepend(surface)
     surface.className = 'cab-surface'
     surface.setAttribute('aria-hidden', 'true')
-    surface.addEventListener('webglcontextlost', () => { if (scene.current) setStatus('broken') })
-    head.current = AHEAD
+    surface.addEventListener('webglcontextlost', recover)
     try {
-      scene.current = new CabScene(surface, () => setStatus('ready'), setSpeed)
+      // Lighter after each loss: memory is often what was missing.
+      scene.current = new CabScene(surface, () => { if (lost) return; setStatus('ready'); timer = window.setTimeout(() => { losses.current = 0 }, STEADY_MS) }, setSpeed, losses.current)
+      scene.current.look(head.current)
     } catch (error) {
       console.warn('Vue conducteur indisponible', error)
-      queueMicrotask(() => setStatus('broken'))
+      queueMicrotask(losses.current ? recover : () => setStatus('broken'))
     }
     return () => {
+      left = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', restart)
       const old = scene.current
       scene.current = null
       old?.destroy()
       surface.remove()
     }
-  }, [id])
-  useEffect(() => { scene.current?.update({ vehicles, id, network, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network])
+  }, [id, round])
+  useEffect(() => { scene.current?.update({ vehicles, id, network, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network, round])
   useEffect(() => {
     const leave = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') onExit() }
     document.addEventListener('keydown', leave)
@@ -88,7 +111,10 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
       </div>
       {turned && status === 'ready' && <button type="button" className="cab-ahead" onClick={() => face(AHEAD)}><RotateCcw size={17} aria-hidden="true" /> Regarder devant</button>}
       {status === 'ready' && !touched && <p className="cab-hint">Glisse pour tourner la tête</p>}
-      {status !== 'ready' && <p className="cab-wait" role="status">{status === 'loading' ? 'Installation en cabine…' : 'Cet appareil ne peut pas afficher la vue conducteur.'}</p>}
+      {status !== 'ready' && <div className="cab-wait" role="status">
+        <p>{{ loading: 'Installation en cabine…', back: 'La vue revient…', lost: 'La vue s’est coupée.', broken: 'Cet appareil ne peut pas afficher la vue conducteur.' }[status]}</p>
+        {status === 'lost' && <button type="button" onClick={() => { losses.current = 1; setStatus('back'); setRound((count) => count + 1) }}>Réessayer</button>}
+      </div>}
       <small className="cab-credits">© IGN · © OpenStreetMap</small>
     </div>
   )

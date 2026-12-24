@@ -145,7 +145,8 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 .cab-look:active { cursor: grabbing; }
 .cab-look:focus-visible { outline-offset: -4px; }
 .cab-view .cab { background: rgb(18 32 27 / 82%); }
-.cab-wait { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; background: #dfe8ec; color: var(--ink); font-size: 16px; font-weight: 600; text-align: center; pointer-events: none; }
+.cab-wait { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 24px; background: #dfe8ec; color: var(--ink); font-size: 16px; font-weight: 600; text-align: center; pointer-events: none; }
+.cab-wait button { min-height: 46px; padding: 0 22px; border-radius: 23px; background: var(--ink); color: var(--paper); font-size: 15px; font-weight: 650; pointer-events: auto; }
 .cab-hint { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); padding: 10px 17px; border-radius: 22px; background: rgb(18 32 27 / 74%); color: white; font-size: 15px; font-weight: 600; white-space: nowrap; pointer-events: none; animation: leave .5s 5s forwards; }
 .cab-ahead { position: absolute; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 18px; border-radius: 23px; background: var(--paper); color: var(--ink); box-shadow: var(--lift); font-size: 15px; font-weight: 650; white-space: nowrap; }
 .cab-credits { position: absolute; right: 8px; bottom: calc(4px + env(safe-area-inset-bottom)); color: rgb(255 255 255 / 72%); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgb(0 0 0 / 60%); }

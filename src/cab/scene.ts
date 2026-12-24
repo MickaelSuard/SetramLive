@@ -96,13 +96,14 @@ export class CabScene {
   private pace = { frames: 0, spent: 0 }
 
   /** Throws when the device cannot draw it. */
-  constructor(canvas: HTMLCanvasElement, onReady: () => void, onSpeed: (speed: number) => void = () => undefined) {
+  constructor(canvas: HTMLCanvasElement, onReady: () => void, onSpeed: (speed: number) => void = () => undefined, ease = 0) {
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' })
     if (!gl) throw new Error('WebGL 2 absent')
     this.gl = gl
     this.canvas = canvas
     this.onReady = onReady
     this.onSpeed = onSpeed
+    this.ease = Math.min(ease, EASE.length - 1)
     const compile = ({ vertex, fragment }: { vertex: string; fragment: string }): Program => {
       const program = gl.createProgram()
       for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
