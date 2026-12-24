@@ -1,6 +1,7 @@
 import * as GtfsRealtimeBindings from 'gtfs-realtime-bindings'
 import { TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL } from '../constants/endpoints'
-import { collectLivePassages } from '../utils/livePassages'
+import { clockNow } from '../utils/clock'
+import { collectLiveTrips } from '../utils/livePassages'
 import type { PassageFeed } from '../utils/livePassages'
 import type { RealtimeSnapshot, StaticNetwork, Vehicle } from '../types/transit'
 import { vehicleJourney } from '../utils/vehicle'
@@ -53,11 +54,11 @@ const gtfsRoot = (
     : (GtfsRealtimeBindings as unknown as { default: GtfsRoot }).default
 ) as unknown as GtfsRoot
 
-export async function fetchLivePassages(signal: AbortSignal) {
+export async function fetchLiveTrips(signal: AbortSignal) {
   const response = await fetch(TRIP_UPDATES_URL, { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) })
-  if (!response.ok) return []
+  if (!response.ok) throw new Error(`Horaires temps réel indisponibles (${response.status})`)
   const data = gtfsRoot.transit_realtime.FeedMessage.decode(new Uint8Array(await response.arrayBuffer())) as unknown as PassageFeed
-  return collectLivePassages(data, Date.now() / 1000)
+  return collectLiveTrips(data, clockNow() / 1000)
 }
 
 export async function fetchVehiclePositions(network?: StaticNetwork): Promise<RealtimeSnapshot> {
@@ -70,7 +71,11 @@ export async function fetchVehiclePositions(network?: StaticNetwork): Promise<Re
     throw new Error(`Flux temps réel indisponible (${response.status})`)
   }
 
-  const feed = gtfsRoot.transit_realtime.FeedMessage.decode(new Uint8Array(await response.arrayBuffer()))
+  return decodeVehicles(new Uint8Array(await response.arrayBuffer()), clockNow(), network)
+}
+
+export function decodeVehicles(buffer: Uint8Array, fetchedAt: number, network?: StaticNetwork): RealtimeSnapshot {
+  const feed = gtfsRoot.transit_realtime.FeedMessage.decode(buffer)
   const vehicles = feed.entity
     .map((entity) => mapVehicle(entity, network))
     .filter((vehicle): vehicle is Vehicle => Boolean(vehicle))
@@ -83,7 +88,7 @@ export async function fetchVehiclePositions(network?: StaticNetwork): Promise<Re
   return {
     vehicles,
     feedTimestamp: Object.hasOwn(feed.header, 'timestamp') ? toNumber(feed.header.timestamp) : undefined,
-    fetchedAt: Date.now(),
+    fetchedAt,
     version: feed.header.gtfsRealtimeVersion,
   }
 }
@@ -106,7 +111,8 @@ function mapVehicle(entity: FeedMessageLike['entity'][number], network?: StaticN
   }
 
   const tripId = vehicle.trip?.tripId
-  const routeId = vehicle.trip?.routeId ?? (tripId ? network?.tripRouteIds[tripId] : undefined)
+  // Absent protobuf strings read as '', not undefined.
+  const routeId = vehicle.trip?.routeId || (tripId ? network?.tripRouteIds[tripId] : undefined)
   const stopId = vehicle.stopId
   const stop = stopId ? network?.stopsById[stopId] : undefined
   const route = realtimeRoute(routeId, network?.routesById)

@@ -1,6 +1,5 @@
 import { canvas, latLngBounds } from 'leaflet'
 import type { LatLngBounds, Map as LeafletMap } from 'leaflet'
-import { LoaderCircle } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
@@ -8,12 +7,11 @@ import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
 import { BOARDING_DETAIL_ZOOM } from './boardingMarkup'
 import { followFraction } from '../utils/cameraFollow'
+import { stopsAtZoom } from '../utils/visibleStops'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
-import { StopInfoPanel } from './StopInfoPanel'
 import { StopMarker } from './StopMarker'
-import { VehicleInfoPanel } from './VehicleInfoPanel'
 
 export type TransitMapProps = {
   network?: StaticNetwork
@@ -21,15 +19,16 @@ export type TransitMapProps = {
   allVehicles: Vehicle[]
   selectedVehicleId: string | null
   selectedRouteId: string | null
+  selectedStopId: string | null
   showStops: boolean
   showRoutes: boolean
   loading: boolean
   networkError?: string
   onSelectVehicle: (vehicleId: string) => void
-  onClearVehicle: () => void
+  onSelectStop: (stopId: string) => void
+  onClear: () => void
   following: boolean
   onPauseFollow: () => void
-  onResumeFollow: () => void
 }
 
 type Viewport = {
@@ -38,10 +37,6 @@ type Viewport = {
 }
 
 const STOP_DETAIL_ZOOM = 16
-const STOP_OVERVIEW_ZOOM = 15
-const OVERVIEW_RADIUS_RATIO = 0.42
-const MAX_OVERVIEW_STOPS = 28
-const MAX_VISIBLE_STOPS = 450
 
 export function TransitMap({
   network,
@@ -49,22 +44,19 @@ export function TransitMap({
   allVehicles,
   selectedVehicleId,
   selectedRouteId,
+  selectedStopId,
   showStops,
   showRoutes,
   loading,
+  networkError,
   onSelectVehicle,
-  onClearVehicle, following, onPauseFollow, onResumeFollow,
+  onSelectStop,
+  onClear, following, onPauseFollow,
 }: TransitMapProps) {
-  const [selectedStopId, setSelectedStopId] = useState<string | null>(null)
-
   const renderer = useMemo(() => canvas({ padding: 0.5, tolerance: 8 }), [])
   const selectedVehicle = useMemo(
     () => allVehicles.find((vehicle) => vehicle.id === selectedVehicleId),
     [allVehicles, selectedVehicleId],
-  )
-  const selectedStop = useMemo(
-    () => (selectedStopId && network ? network.stopsById[selectedStopId] : undefined),
-    [network, selectedStopId],
   )
   const displayedVehicles = useMemo(() => {
     if (!selectedVehicle || vehicles.some((vehicle) => vehicle.id === selectedVehicle.id)) {
@@ -73,7 +65,7 @@ export function TransitMap({
 
     return [...vehicles, selectedVehicle]
   }, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(displayedVehicles, false, true, network)
+  const animatedVehicles = useAnimatedVehicles(allVehicles, displayedVehicles, false, true, network)
   const displayedShapes = useMemo(() => {
     if (!network || !showRoutes) {
       return []
@@ -83,39 +75,8 @@ export function TransitMap({
       ? network.shapes.filter((shape) => shape.routeId === selectedRouteId)
       : network.shapes
   }, [network, selectedRouteId, showRoutes])
-  const handleSelectStop = useCallback(
-    (stopId: string) => {
-      setSelectedStopId(stopId)
-      onClearVehicle()
-    },
-    [onClearVehicle],
-  )
-  const handleSelectVehicle = useCallback(
-    (vehicleId: string) => {
-      setSelectedStopId(null)
-      onSelectVehicle(vehicleId)
-    },
-    [onSelectVehicle],
-  )
-
-
-  useEffect(() => {
-    if (selectedVehicleId) {
-      // oxlint-disable-next-line react/set-state-in-effect
-      setSelectedStopId(null)
-    }
-  }, [selectedVehicleId])
-
-  useEffect(() => {
-    if (!showStops) {
-      // oxlint-disable-next-line react/set-state-in-effect
-      setSelectedStopId(null)
-    }
-  }, [showStops])
-
   return (
-    <section className="order-1 min-h-0 flex-1 bg-zinc-900 lg:order-2 lg:h-auto lg:min-h-0">
-      <div className="relative h-full w-full overflow-hidden bg-sky-100">
+    <section className="transit-map">
         <MapContainer
           center={[DEFAULT_CENTER.lat, DEFAULT_CENTER.lng]}
           zoom={13}
@@ -163,7 +124,8 @@ export function TransitMap({
             <StopsLayer
               network={network}
               selectedStopId={selectedStopId}
-              onSelect={handleSelectStop}
+              selectedRouteId={selectedRouteId}
+              onSelect={onSelectStop}
             />
           ) : null}
 
@@ -172,40 +134,14 @@ export function TransitMap({
               key={vehicle.id}
               vehicle={vehicle}
               selected={vehicle.id === selectedVehicleId}
-              onSelect={handleSelectVehicle}
+              onSelect={onSelectVehicle}
             />
           ))}
 
-          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClearVehicle} />
+          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClear} />
         </MapContainer>
 
-        <div className="map-key glass" role="group" aria-label="Légende des arrêts">
-          <b>Arrêts</b>
-          <LegendMarker variant="bus" label="Bus" />
-          <LegendMarker variant="tram" label="Tram" />
-          <LegendMarker variant="mixed" label="Mixte" />
-        </div>
-
-        {selectedVehicle ? <VehicleInfoPanel vehicle={selectedVehicle} onClose={onClearVehicle} following={following} onResumeFollow={onResumeFollow} /> : null}
-        {selectedStop && network && !selectedVehicle ? (
-          <StopInfoPanel
-            stop={selectedStop}
-            network={network}
-            vehicles={allVehicles}
-            onClose={() => setSelectedStopId(null)}
-            onSelectVehicle={handleSelectVehicle}
-          />
-        ) : null}
-
-        {loading ? (
-          <div className="absolute inset-0 z-[1200] flex items-center justify-center bg-zinc-950/35 backdrop-blur-sm">
-            <div className="flex items-center gap-3 rounded-md border border-zinc-700 bg-zinc-950 px-4 py-3 text-sm text-zinc-100 shadow-2xl">
-              <LoaderCircle className="h-5 w-5 animate-spin text-sky-300" aria-hidden="true" />
-              Chargement des données SETRAM
-            </div>
-          </div>
-        ) : null}
-      </div>
+        <div className="map-status" role="status" data-brief={!loading && !networkError}>{loading ? 'Chargement du réseau…' : networkError ?? 'Carte simplifiée : la 3D n’est pas disponible ici'}</div>
     </section>
   )
 }
@@ -213,10 +149,12 @@ export function TransitMap({
 function StopsLayer({
   network,
   selectedStopId,
+  selectedRouteId,
   onSelect,
 }: {
   network: StaticNetwork
   selectedStopId: string | null
+  selectedRouteId: string | null
   onSelect: (stopId: string) => void
 }) {
   const map = useMap()
@@ -237,34 +175,12 @@ function StopsLayer({
   })
 
   const visibleStops = useMemo(() => {
-    const detailed = viewport.zoom >= STOP_DETAIL_ZOOM
-    const source = detailed
-      ? network.stops.filter((stop) => stop.locationType !== '1')
-      : network.stationStops.filter((stop) =>
-          stop.transportTypes.some((type) => type === 'Bus' || type === 'Tram'),
-        )
-
-    if (viewport.zoom < STOP_OVERVIEW_ZOOM) {
-      const size = map.getSize()
-      const center = size.divideBy(2)
-      const radius = Math.min(size.x, size.y) * OVERVIEW_RADIUS_RATIO
-
-      return source
-        .map((stop) => ({
-          stop,
-          distance: map.latLngToContainerPoint([stop.lat, stop.lng]).distanceTo(center),
-        }))
-        .filter(({ distance }) => distance <= radius)
-        .sort((a, b) => a.distance - b.distance)
-        .slice(0, MAX_OVERVIEW_STOPS)
-        .map(({ stop }) => stop)
-    }
-
     const paddedBounds = viewport.bounds.pad(0.18)
-    return source
-      .filter((stop) => paddedBounds.contains([stop.lat, stop.lng]))
-      .slice(0, MAX_VISIBLE_STOPS)
-  }, [map, network, viewport])
+    // Leaflet's zoom levels are one above MapLibre's for the same scale.
+    const stops = stopsAtZoom(network, viewport.zoom - 1, selectedRouteId, (stop) => paddedBounds.contains([stop.lat, stop.lng]))
+    const selected = selectedStopId ? network.stopsById[selectedStopId] : undefined
+    return selected && !stops.includes(selected) ? [...stops, selected] : stops
+  }, [network, viewport, selectedRouteId, selectedStopId])
 
   return visibleStops.map((stop) => (
     <StopMarker
@@ -410,23 +326,4 @@ function fitMapToPoints(map: LeafletMap, points: LatLng[], maxZoom: number, anim
     maxZoom,
     padding: [44, 44],
   })
-}
-
-function LegendMarker({ variant, label }: { variant: 'bus' | 'tram' | 'mixed'; label: string }) {
-  return (
-    <span className="inline-flex items-center gap-1">
-      <span
-        className={`block h-2.5 w-2.5 border border-white shadow-sm ${
-          variant === 'tram' ? 'rotate-45 rounded-[2px] bg-sky-500' : 'rounded-full bg-red-600'
-        } ${variant === 'mixed' ? 'rounded-[3px]' : ''}`}
-        style={
-          variant === 'mixed'
-            ? { background: 'linear-gradient(135deg, #0284c7 0 50%, #dc2626 50% 100%)' }
-            : undefined
-        }
-        aria-hidden="true"
-      />
-      <span>{label}</span>
-    </span>
-  )
 }

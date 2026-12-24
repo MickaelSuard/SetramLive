@@ -10,5 +10,6 @@ test('la pulsation est réservée à un arrêt confirmé par un relevé récent'
   assert.equal(vehicle.isDwellingAtStop?.({ ...atStop, speed: 12 }, now), false)
   assert.equal(vehicle.isDwellingAtStop?.({ ...atStop, signalLost: true }, now), false)
   assert.equal(vehicle.isDwellingAtStop?.({ ...atStop, stopId: undefined }, now), false)
-  assert.equal(vehicle.isDwellingAtStop?.(atStop, now + 30_000), false)
+  assert.equal(vehicle.isDwellingAtStop?.(atStop, now + 12_000), true, 'un paquet oublié ne referme pas les portes')
+  assert.equal(vehicle.isDwellingAtStop?.(atStop, now + 45_000), false)
 })

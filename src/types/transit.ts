@@ -42,10 +42,18 @@ export type Shape = {
 export type TripInfo = {
   id: string
   routeId?: string
+  serviceId?: string
   shapeId?: string
+  /** Index of the trip's first departure in `Timetable.times`. */
+  timesAt?: number
   headsign?: string
   directionId?: number
 }
+
+export type ServiceCalendar = { weekdays: boolean[]; startDate: string; endDate: string; exceptions: Record<string, 1 | 2> }
+
+/** `times` holds seconds since the start of the service day for every stop of every trip, trip after trip. */
+export type Timetable = { times: Int32Array; services: Record<string, ServiceCalendar> }
 
 export type TripStop = { stopId: string; stationId: string; sequence: number; name: string; headsign?: string }
 
@@ -60,6 +68,7 @@ export type StaticNetwork = {
   tripShapeIds: Record<string, string>
   tripsById: Record<string, TripInfo>
   tripStopsByTripId: Record<string, TripStop[]>
+  timetable: Timetable
 }
 
 export type Vehicle = LatLng & {

@@ -1,36 +1,35 @@
 import { LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
-import type { GeoJSONSource, MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl'
+import type { FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import { followFraction } from '../utils/cameraFollow'
-import type { LatLng, StaticNetwork, Stop } from '../types/transit'
+import type { LatLng, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
+import { stopsAtZoom } from '../utils/visibleStops'
 import { VEHICLE_DETAIL_ZOOM, vehicleIconSize, vehicleZoomRanges } from '../utils/vehicleZoom'
 
 import { MapControls } from './MapControls'
 import { BOARDING_DETAIL_ZOOM, boardingMarkup } from './boardingMarkup'
-import { StopInfoPanel } from './StopInfoPanel'
-import { VehicleInfoPanel } from './VehicleInfoPanel'
 import type { TransitMapProps } from './TransitMap'
 import { vehiclePictogram, VEHICLE_MODELS, VEHICLE_PICTOGRAMS } from './vehiclePictograms'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 const CENTER = coordinates(DEFAULT_CENTER)
 const HOME_ZOOM = 12.6
-const DETAIL_ZOOM = 15.5
 const BUILDINGS = 'building-3d'
 const STOP_LAYER = 'setram-stops'
+const STOP_NAMES = 'setram-stop-names'
 const VEHICLE_LAYER = 'setram-vehicles'
 const ROUTE_LAYER = 'setram-routes'
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
 type Mode = '2D' | '3D'
-type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; onModeChange: (mode: Mode) => void }
+type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode }
 
 export function VectorTransitMap(props: VectorProps) {
-  const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, showStops, showRoutes, loading, networkError, onUnavailable } = props
+  const { network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
@@ -41,14 +40,14 @@ export function VectorTransitMap(props: VectorProps) {
   const actions = useRef(props)
   const [ready, setReady] = useState(false)
   const [mode, setMode] = useState<Mode>('2D')
-  const [selectedStopId, setSelectedStopId] = useState<string | null>(null)
   const [stopOptions, setStopOptions] = useState<Stop[]>([])
-  const selectedStop = showStops && selectedStopId && !selectedVehicleId ? network?.stopsById[selectedStopId] : undefined
+  const selectedStop = selectedStopId ? network?.stopsById[selectedStopId] : undefined
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(visibleVehicles, true, ready, network)
+  const animatedVehicles = useAnimatedVehicles(allVehicles, visibleVehicles, true, ready, network)
   const followedVehicle = animatedVehicles.find(({ id }) => id === selectedVehicleId)
+  const selectedStopPoint = useRef(selectedStop)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length
   const busCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Bus').length
   const selectedPoint = useRef(followedVehicle ?? selectedVehicle)
@@ -63,6 +62,7 @@ export function VectorTransitMap(props: VectorProps) {
     return () => window.clearTimeout(fold)
   }, [ready])
   useEffect(() => { selectedPoint.current = followedVehicle ?? selectedVehicle }, [followedVehicle, selectedVehicle])
+  useEffect(() => { selectedStopPoint.current = selectedStop }, [selectedStop])
 
   useEffect(() => {
     if (!container.current) return
@@ -125,13 +125,8 @@ export function VectorTransitMap(props: VectorProps) {
       const feature = hit(event)
       const id = feature?.properties.key
       if (typeof id !== 'string') return
-      if (feature?.layer.id !== STOP_LAYER) {
-        setSelectedStopId(null)
-        actions.current.onSelectVehicle(id)
-      } else {
-        setSelectedStopId(id)
-        actions.current.onClearVehicle()
-      }
+      if (feature?.layer.id === STOP_LAYER) actions.current.onSelectStop(id)
+      else actions.current.onSelectVehicle(id)
     })
     return () => {
       window.clearTimeout(timeout)
@@ -148,13 +143,6 @@ export function VectorTransitMap(props: VectorProps) {
   }, [onUnavailable])
 
   useEffect(() => {
-    if (selectedVehicleId || !showStops) {
-      // oxlint-disable-next-line react/set-state-in-effect
-      setSelectedStopId(null)
-    }
-  }, [selectedVehicleId, showStops])
-
-  useEffect(() => {
     const map = mapRef.current
     if (!ready || !map) return
     const data: FeatureCollection<LineString> = { type: 'FeatureCollection', features: showRoutes ? (routeShapes ?? [])
@@ -164,6 +152,7 @@ export function VectorTransitMap(props: VectorProps) {
       })) : [] }
     map.getSource<GeoJSONSource>(ROUTE_LAYER)?.setData(data)
     map.setPaintProperty(ROUTE_LAYER, 'line-opacity', selectedRouteId ? 0.94 : 0.34)
+    map.setPaintProperty(ROUTE_LAYER, 'line-width', ['interpolate', ['linear'], ['zoom'], 11, selectedRouteId ? 3 : 1, 16, selectedRouteId ? 6 : 3.5])
   }, [ready, network, routeShapes, selectedRouteId, showRoutes])
 
   useEffect(() => {
@@ -171,10 +160,15 @@ export function VectorTransitMap(props: VectorProps) {
     if (!ready || !map) return
     function update() {
       if (!map) return
-      const stops = network && showStops ? visibleStops(map, network) : []
+      const bounds = map.getBounds()
+      const stops = network && showStops ? stopsAtZoom(network, map.getZoom(), selectedRouteId, (stop) => bounds.contains(coordinates(stop))) : []
+      if (selectedStop && !stops.includes(selectedStop)) stops.push(selectedStop)
       setStopOptions(stops)
+      // Name a station once, not at each of its platforms; the chosen stop always keeps its name.
+      const named = new Set(selectedStop ? [selectedStop.name] : [])
+      const label = (stop: Stop) => stop === selectedStop || (!named.has(stop.name) && named.add(stop.name)) ? stop.name : ''
       const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: stops.map((stop) => point(stop, {
-        key: stop.id, selected: stop.id === selectedStop?.id,
+        key: stop.id, name: label(stop), selected: stop.id === selectedStop?.id,
         kind: stop.transportTypes.length > 1 ? 'Mixte' : stop.transportTypes[0] ?? 'Transport',
       })) }
       map.getSource<GeoJSONSource>(STOP_LAYER)?.setData(data)
@@ -182,7 +176,7 @@ export function VectorTransitMap(props: VectorProps) {
     update()
     map.on('moveend', update)
     return () => { map.off('moveend', update) }
-  }, [ready, network, showStops, selectedStop?.id])
+  }, [ready, network, showStops, selectedStop, selectedRouteId])
 
   useEffect(() => {
     const map = mapRef.current
@@ -260,7 +254,6 @@ export function VectorTransitMap(props: VectorProps) {
           element.innerHTML = '<strong></strong><span class="vehicle-headsign"><span class="vehicle-headsign-text"></span></span><small></small>'
           element.addEventListener('click', event => {
             event.stopPropagation()
-            setSelectedStopId(null)
             actions.current.onSelectVehicle(vehicle.id)
           })
           display = { marker: new GLMarker({ element, anchor: 'bottom' }), element, signature: '' }
@@ -298,6 +291,7 @@ export function VectorTransitMap(props: VectorProps) {
     const map = mapRef.current
     if (!props.following || !ready || !map || !selectedVehicleId || !selectedPoint.current) return
     const position = mode === '3D' ? vehicleMapPosition(selectedPoint.current) : selectedPoint.current
+    // Follows on from the sheet opening, so the vehicle lands in the visible part of the map.
     map.easeTo({ center: coordinates(position), zoom: Math.max(mode === '3D' ? VEHICLE_DETAIL_ZOOM + .1 : 15, map.getZoom()),
       offset: focusOffset(map), duration: duration() })
   }, [ready, selectedVehicleId, mode, props.following])
@@ -324,6 +318,14 @@ export function VectorTransitMap(props: VectorProps) {
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [ready, selectedVehicleId, mode, props.following])
+
+  useEffect(() => {
+    const map = mapRef.current, stop = selectedStopPoint.current
+    if (!ready || !map || !selectedStopId || !stop) return
+    // The sheet has just opened: measure the free part of the map once it is in place.
+    const timer = window.setTimeout(() => map.easeTo({ center: coordinates(stop), zoom: Math.max(15.2, map.getZoom()), offset: focusOffset(map), duration: duration() }), 60)
+    return () => window.clearTimeout(timer)
+  }, [ready, selectedStopId])
 
   useEffect(() => {
     const map = mapRef.current
@@ -363,38 +365,35 @@ export function VectorTransitMap(props: VectorProps) {
     <div className="transit-map" ref={frame} data-map-ready={ready} data-pitch="0" data-vehicle-renderer={mode === '2D' ? 'pictograms' : 'volumes'} data-bus-count={busCount} data-tram-count={tramCount}>
       <div className="transit-canvas" ref={container} />
 
-      {showStops && stopOptions.length > 0 && (
-        <select className="map-stop-picker" aria-label="Arrêts visibles"
-          value={stopOptions.some(({ id }) => id === selectedStop?.id) ? selectedStop?.id ?? '' : ''}
-          onChange={(event) => { props.onClearVehicle(); setSelectedStopId(event.target.value || null) }}>
+      {stopOptions.length > 0 && (
+        // Keyboard and screen-reader access to the stops drawn on the canvas; appears when focused.
+        <select className="map-stop-picker" aria-label="Arrêts visibles" value={selectedStop?.id ?? ''}
+          onChange={(event) => { if (event.target.value) props.onSelectStop(event.target.value) }}>
           <option value="">Arrêts visibles</option>
           {stopOptions.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
       )}
-      <div className="map-modes" role="group" aria-label="Perspective de la carte">
-        <button type="button" aria-pressed={mode === '2D'} disabled={!ready} onClick={() => props.onModeChange('2D')}>2D</button>
-        <button type="button" aria-pressed={mode === '3D'} disabled={!ready} onClick={() => props.onModeChange('3D')}>3D</button>
-      </div>
       <MapControls onZoomIn={() => mapRef.current?.zoomIn({ duration: duration() })}
         onZoomOut={() => mapRef.current?.zoomOut({ duration: duration() })}
         onRecenter={() => {
           const map = mapRef.current
           if (!map) return
-          props.onClearVehicle()
+          props.onClear()
           if (vehicles.length) fit(map, vehicles)
           else map.easeTo({ center: CENTER, zoom: HOME_ZOOM, duration: duration() })
         }} />
-      <div className="map-key glass" role="group" aria-label="Légende des arrêts"><b>Arrêts</b><span><i />Bus</span><span><i />Tram</span><span><i />Mixte</span></div>
       {(!ready || loading || networkError) && <div className="map-status" role="status">{!ready ? 'Chargement du fond de carte…' : loading ? 'Chargement du réseau…' : networkError}</div>}
-      {selectedVehicle && <VehicleInfoPanel vehicle={selectedVehicle} onClose={props.onClearVehicle} following={props.following} onResumeFollow={props.onResumeFollow} />}
-      {selectedStop && network && <StopInfoPanel stop={selectedStop} network={network} vehicles={allVehicles}
-        onClose={() => setSelectedStopId(null)} onSelectVehicle={(id) => { setSelectedStopId(null); props.onSelectVehicle(id) }} />}
     </div>
   )
 }
 
 function addLayers(map: GLMap) {
   if (map.getLayer('poi_transit')) map.setLayoutProperty('poi_transit', 'visibility', 'none')
+  // The basemap draws its own bus and tram stops next to ours; train stations stay.
+  for (const id of ['poi_r1', 'poi_r7', 'poi_r20']) {
+    const filter = map.getLayer(id) && map.getFilter(id)
+    if (filter) map.setFilter(id, ['all', filter, ['!=', ['get', 'class'], 'bus'], ['!=', ['get', 'subclass'], 'tram_stop']] as FilterSpecification)
+  }
   if (map.getLayer(BUILDINGS)) {
     map.setLayoutProperty(BUILDINGS, 'visibility', 'none')
     map.setPaintProperty(BUILDINGS, 'fill-extrusion-height', ['to-number', ['get', 'render_height'], 6])
@@ -410,10 +409,14 @@ function addLayers(map: GLMap) {
       'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-color': ['get', 'color'], 'line-opacity': 0.34,
     } }, firstLabel)
   map.addLayer({ id: STOP_LAYER, type: 'circle', source: STOP_LAYER, paint: {
-    'circle-radius': ['case', ['==', ['get', 'selected'], true], 8, 4],
+    'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, ['case', ['==', ['get', 'selected'], true], 8, 2.6], 15, ['case', ['==', ['get', 'selected'], true], 9, 4.5], 17, ['case', ['==', ['get', 'selected'], true], 11, 7]],
     'circle-color': ['match', ['get', 'kind'], 'Bus', '#bb4c34', 'Tram', '#315f91', 'Mixte', '#684781', '#575c65'],
     'circle-stroke-width': 1.5, 'circle-stroke-color': '#fff',
   } })
+  map.addLayer({ id: STOP_NAMES, type: 'symbol', source: STOP_LAYER, minzoom: 14.8, layout: {
+    'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, .7],
+    'text-max-width': 9, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1],
+  }, paint: { 'text-color': '#27382f', 'text-halo-color': '#fff', 'text-halo-width': 1.6 } })
   map.addLayer({ id: VEHICLE_MODELS, type: 'fill-extrusion', minzoom: vehicleZoomRanges(true).volumeMin, source: VEHICLE_MODELS,
     layout: { visibility: 'none' }, paint: {
       'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'height'],
@@ -427,40 +430,29 @@ function addLayers(map: GLMap) {
     'icon-ignore-placement': true, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 2, 1],
   } })
 
-  map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, layout: {
-    'text-field': ['get', 'route'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
-    'text-offset': ['interpolate', ['linear'], ['zoom'], 11, ['literal', [0, 1.1]], 13, ['literal', [0, 1.35]], 15, ['literal', [0, 1.9]]], 'text-ignore-placement': true, 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
+  map.addLayer({ id: 'setram-vehicle-labels', type: 'symbol', source: VEHICLE_LAYER, minzoom: 11.5, layout: {
+    'text-field': ['get', 'route'], 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
+    'text-offset': ['interpolate', ['linear'], ['zoom'], 11, ['literal', [0, 1.1]], 13, ['literal', [0, 1.35]], 15, ['literal', [0, 1.9]]], 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
   }, paint: { 'text-color': '#172b43', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
-}
-
-function visibleStops(map: GLMap, network: StaticNetwork): Stop[] {
-  if (map.getZoom() < 14.5) {
-    const { clientWidth, clientHeight } = map.getContainer()
-    const center = map.project(map.getCenter())
-    const radius = Math.min(clientWidth, clientHeight) * 0.42
-    return network.stationStops.filter(({ transportTypes }) => transportTypes.includes('Bus') || transportTypes.includes('Tram'))
-      .map((stop) => ({ stop, distance: map.project(coordinates(stop)).dist(center) }))
-      .filter(({ distance }) => distance <= radius).sort((a, b) => a.distance - b.distance).slice(0, 28).map(({ stop }) => stop)
-  }
-  const bounds = map.getBounds()
-  const detail = map.getZoom() >= DETAIL_ZOOM
-  return (detail ? network.stops : network.stationStops).filter((stop) => (!detail || stop.locationType !== '1') && bounds.contains(coordinates(stop))).slice(0, 450)
 }
 
 function fit(map: GLMap, points: LatLng[]) {
   const bounds = new LngLatBounds()
   for (const point of points) bounds.extend(coordinates(point))
-  if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 15, pitch: map.getPitch(), bearing: map.getBearing(), duration: duration() })
+  if (bounds.isEmpty()) return
+  const covered = coveredHeight(map)
+  map.fitBounds(bounds, { padding: { top: 60, left: 40, right: 56, bottom: covered + 36 }, maxZoom: 15, pitch: map.getPitch(), bearing: map.getBearing(), duration: duration() })
 }
 
-function focusOffset(map: GLMap): [number, number] {
-  const { width, height } = map.getContainer().getBoundingClientRect()
-  const detail = map.getContainer().parentElement?.querySelector('.map-detail')?.getBoundingClientRect()
-  if (width <= 740 && detail) return [0, -Math.min(detail.height * 0.46, height * 0.23)]
-  const fleet = map.getContainer().closest('.setram-app')?.querySelector('.setram-fleet')?.getBoundingClientRect()
-  if (!fleet) return [0, 0]
-  return fleet.width > width * 0.6 ? [0, -Math.min(fleet.height * 0.55, height * 0.2)] : [fleet.width * 0.48, -height * 0.04]
+/** Height of the map hidden by the bottom sheet; 0 beside a side panel. */
+function coveredHeight(map: GLMap) {
+  const area = map.getContainer().getBoundingClientRect()
+  const panel = map.getContainer().closest('.setram-app')?.querySelector('.panel')?.getBoundingClientRect()
+  if (!panel || panel.left >= area.right || panel.right <= area.left + 1) return 0
+  return Math.max(0, Math.min(area.height * .6, area.bottom - panel.top))
 }
+
+function focusOffset(map: GLMap): [number, number] { return [0, -coveredHeight(map) / 2] }
 
 function coordinates({ lng, lat }: LatLng): [number, number] { return [lng, lat] }
 function point(location: LatLng, properties: Record<string, string | number | boolean>) {

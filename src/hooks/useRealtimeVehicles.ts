@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import { fetchVehiclePositions } from '../services/realtime'
 import type { LoadStatus, StaticNetwork, Vehicle } from '../types/transit'
-import { pollWhileVisible } from '../utils/poll'
+import { clockNow, syncClock } from '../utils/clock'
+import { observeFeed } from '../utils/feedClock'
+import { nextFeedDelay, pollWhileVisible } from '../utils/poll'
 import { reconcileFleet } from '../utils/vehicle'
 
 type RealtimeState = {
@@ -23,9 +25,13 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
     isRefreshing: false,
   })
 
+  useEffect(() => { void syncClock() }, [])
+
   useEffect(() => {
     let alive = true
     let initial = true
+    let published: number | undefined
+    let misses = 0
 
     async function load() {
       const first = initial
@@ -39,15 +45,21 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
       try {
         const snapshot = await fetchVehiclePositions(network)
         if (!alive) return
+        const changed = snapshot.feedTimestamp === undefined || snapshot.feedTimestamp !== published
+        if (changed && snapshot.feedTimestamp !== undefined) observeFeed(snapshot.feedTimestamp, Date.now())
+        const wait = nextFeedDelay(changed, misses)
+        published = snapshot.feedTimestamp
+        misses = changed ? 0 : misses + 1
         setState(current => {
           const fleet = reconcileFleet(current.fleet, snapshot)
           return { status: 'ready', fleet, vehicles: fleet.vehicles, feedTimestamp: fleet.feedTimestamp,
             fetchedAt: snapshot.fetchedAt, version: snapshot.version, isRefreshing: false }
         })
+        return wait
       } catch (error) {
         console.warn('Lecture du temps réel impossible', error)
         if (!alive) return
-        const fetchedAt = Date.now()
+        const fetchedAt = clockNow()
         setState(current => {
           const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
           return { ...current, fleet, fetchedAt, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',

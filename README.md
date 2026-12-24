@@ -6,10 +6,13 @@ Application React + TypeScript + Tailwind CSS pour visualiser les véhicules SET
 
 - Carte vectorielle 2D et 3D avec MapLibre et OpenFreeMap. La 3D incline la carte et affiche les bâtiments en volume lorsqu’ils sont disponibles ; une carte raster 2D prend le relais si WebGL ou le fond vectoriel ne démarre pas.
 - Pictogrammes de bus et de tram en 2D, à la couleur de leur ligne (gris si la ligne est inconnue) ; maquettes en volume orientées par le cap GTFS-RT en 3D. Les maquettes sont agrandies pour rester lisibles, sans modifier la position du véhicule. Au zoom éloigné, les pictogrammes prennent le relais.
-- Positions GTFS-RT VehiclePosition rafraîchies toutes les 5 secondes, en pause quand l’onglet est caché.
+- Positions GTFS-RT VehiclePosition demandées juste après chaque publication du flux (toutes les 10 secondes), en pause quand l’onglet est caché.
 - Arrêts, lignes, couleurs et tracés chargés depuis le GTFS statique SETRAM.
 - Nouvel essai automatique si le GTFS statique ou le temps réel ne répond pas.
-- Filtre par ligne et par type, fiche et suivi d’un véhicule, prochains passages à un arrêt.
+- Filtre par ligne et par type, fiche et suivi d’un véhicule avec l’heure de passage à chaque arrêt restant.
+- Positions affichées avec 30 secondes de décalage : le mouvement est rejoué entre deux relevés confirmés, sans attente ni estimation. Les horaires des fiches, eux, sont en temps réel.
+- Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
+- Sur téléphone, un volet à trois hauteurs remplace le panneau latéral.
 - Frontend uniquement: aucun backend n'est requis grâce aux en-têtes CORS des flux publics.
 
 ## Scripts

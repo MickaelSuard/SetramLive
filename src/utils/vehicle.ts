@@ -1,6 +1,8 @@
 import type { LatLng, RealtimeSnapshot, StaticNetwork, TripStop, Vehicle } from '../types/transit'
 
-const FLEET_GRACE_MS = 35_000
+const FLEET_GRACE_MS = 60_000
+/** The feed drops a running vehicle for one or two packets now and then: only the age of its last fix tells it is lost. */
+const SIGNAL_LOST_MS = 45_000
 type FleetState = { entries: Map<string, { vehicle: Vehicle; seenAt: number }>; vehicles: Vehicle[]; feedTimestamp?: number }
 
 export function reconcileFleet(previous: FleetState | undefined, snapshot: RealtimeSnapshot, feedFailed = false): FleetState {
@@ -9,13 +11,11 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   const stamp = snapshot.feedTimestamp
   const newer = !previous || stamp === undefined || lastFeed === undefined || stamp > lastFeed
   const older = stamp !== undefined && lastFeed !== undefined && stamp < lastFeed
-  const seen = new Set<string>()
   for (const vehicle of feedFailed || older ? [] : snapshot.vehicles) {
     const old = entries.get(vehicle.id)
     const outdated = old?.vehicle.timestamp !== undefined && vehicle.timestamp !== undefined && vehicle.timestamp < old.vehicle.timestamp
     const newPoint = vehicle.timestamp !== undefined && old?.vehicle.timestamp !== undefined && vehicle.timestamp > old.vehicle.timestamp
     if (outdated || (!newer && !old)) continue
-    seen.add(vehicle.id)
     if (!newer && !newPoint && old) {
       entries.set(vehicle.id, { ...old, vehicle: { ...old.vehicle, route: vehicle.route ?? old.vehicle.route,
         stopName: vehicle.stopName ?? old.vehicle.stopName, destination: vehicle.destination ?? old.vehicle.destination,
@@ -27,8 +27,8 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   const vehicles: Vehicle[] = []
   for (const [id, entry] of entries) {
     if (snapshot.fetchedAt - entry.seenAt >= FLEET_GRACE_MS) { entries.delete(id); continue }
-    const outdatedPoint = entry.vehicle.timestamp !== undefined && snapshot.fetchedAt - entry.vehicle.timestamp * 1000 > 30_000
-    const signalLost = Boolean(outdatedPoint || (newer && !seen.has(id)) || feedFailed || entry.vehicle.signalLost)
+    const lastFix = entry.vehicle.timestamp === undefined ? entry.seenAt : Math.min(entry.seenAt, entry.vehicle.timestamp * 1000)
+    const signalLost = snapshot.fetchedAt - lastFix > SIGNAL_LOST_MS
     const vehicle = { ...entry.vehicle, signalLost, dwelling: isDwellingAtStop({ ...entry.vehicle, signalLost }, snapshot.fetchedAt) }
     entries.set(id, { ...entry, vehicle })
     vehicles.push(vehicle)
@@ -103,9 +103,11 @@ function routePosition(route: ReturnType<typeof indexRoute>, offset: number): Ve
 
 export function matchTramFix<T extends VehiclePosition & Pick<Vehicle, 'timestamp'>>(points: readonly LatLng[], raw: T, previous?: VehiclePosition & Pick<Vehicle, 'timestamp'>): T | undefined {
   const route = indexRoute(points)
-  const match = projectToRoute(route, raw, false, true, 35)
-  if (!match) return undefined
   const prior = previous && projectToRoute(route, previous, false, true, 1)
+  // A tram cannot leave its rails: between buildings a fix 40 to 90 m aside still tells how far along it is,
+  // as long as the progress since the last confirmed fix (checked below) is plausible.
+  const match = projectToRoute(route, raw, false, true, 35) ?? (prior && projectToRoute(route, raw, false, true, 90))
+  if (!match) return undefined
   if (prior) {
     const elapsed = (raw.timestamp ?? 0) - (previous?.timestamp ?? 0)
     const advance = match.offset - prior.offset
@@ -142,7 +144,7 @@ export function advanceBusPose(point: BusPosition, previous?: VehiclePosition, s
 }
 
 export function pathBetweenVehiclePoints(points: readonly LatLng[], from: VehiclePosition, to: VehiclePosition,
-  { rail = false, via }: { rail?: boolean; via?: VehiclePosition } = {}) {
+  { rail = false }: { rail?: boolean } = {}) {
   const route = indexRoute(points)
   const distance = (a: VehiclePosition, b: VehiclePosition) => Math.hypot((b.lat - a.lat) * 111_320, (b.lng - a.lng) * route.scale)
   const direct = distance(from, to)
@@ -157,16 +159,7 @@ export function pathBetweenVehiclePoints(points: readonly LatLng[], from: Vehicl
       start = a; end = b; ignoreGpsBearing = true
     }
   }
-  if (!forward(start, end) && via) {
-    // Two consecutive fixes can confirm a forward course while the marker is still behind them.
-    const a = projectToRoute(route, from, false), b = projectToRoute(route, to, false), v = projectToRoute(route, via, false)
-    if (a && b && v && Math.max(a.distance, b.distance, v.distance) <= 12
-      && a.offset < v.offset && v.offset <= b.offset && b.offset - a.offset > 600
-      && v.offset - a.offset <= distance(from, via) * 2.5 + 20
-      && b.offset - v.offset <= Math.min(600, distance(via, to) * 2.5 + 20)) {
-      start = a; end = b; ignoreGpsBearing = true
-    } else return undefined
-  } else if (!forward(start, end)) return undefined
+  if (!forward(start, end)) return undefined
   if (!start || !end) return undefined
   const first = routePosition(route, start.offset), last = routePosition(route, end.offset)
   const sample = (offset: number, displacement = 0) => routePosition(route, Math.max(0, Math.min(route.total, offset + displacement)))
@@ -217,20 +210,9 @@ export function guardBusPlayback(points: readonly LatLng[], observedFrom: Vehicl
 
 type BusFix = BusPosition & Pick<Vehicle, 'timestamp'>
 
-export function advanceBusClock(clock: number, elapsed: number) {
-  // Keep slow renderers close to wall time, but cap a single wake-up step
-  // at about 5 m at the confirmed-playback speed limit.
-  return clock + Math.max(0, Math.min(300, elapsed))
-}
-
-export function samePlaybackVehicle(previous: Pick<Vehicle, 'id'> | undefined, incoming: Pick<Vehicle, 'id'>) {
-  return previous?.id === incoming.id
-}
-
 /**
- * True when the drawn position is history and must be replaced rather than animated: nothing was received for a while
- * (locked phone, feed outage), or the vehicle is now too far for any path. When fixes kept arriving but were rejected,
- * the marker catches up along its route instead of jumping in front of the user.
+ * True when a new fix cannot continue the previous one: nothing was received for a while (locked phone, feed outage),
+ * or fixes kept being rejected until the vehicle got too far for any path.
  */
 export function playbackExpired(target: LatLng & Pick<Vehicle, 'timestamp'>, lastReceived: number | undefined, received: LatLng & Pick<Vehicle, 'timestamp'>) {
   const now = received.timestamp
@@ -239,47 +221,32 @@ export function playbackExpired(target: LatLng & Pick<Vehicle, 'timestamp'>, las
   return away > (now - (lastReceived ?? now) > 45 ? 60 : 600)
 }
 
-export function confirmedVehiclePlayback(previous: BusFix | undefined, received: BusFix, drawn: VehiclePosition,
-  shape?: readonly LatLng[], { rail = false, mappedRail = false } = {}) {
-  if (!previous) return { target: received, duration: 0 }
-  const timestamp = received.timestamp ?? 0, priorTimestamp = previous.timestamp ?? 0
-  if (timestamp > 0 && priorTimestamp > 0 && timestamp <= priorTimestamp) return { target: previous, duration: 0, ignored: true }
+/**
+ * Way between two consecutive fixes, or `undefined` when the new one must not be drawn. `stay` marks a small step back:
+ * position noise around a vehicle that has not moved, which still proves where it was at that time.
+ */
+export function confirmedSegment(previous: BusFix, received: BusFix, shape?: readonly LatLng[], rail = false): { path?: ReturnType<typeof pathBetweenVehiclePoints>; stay?: boolean } | undefined {
+  const elapsed = (received.timestamp ?? 0) - (previous.timestamp ?? 0)
+  const distance = Math.hypot((received.lat - previous.lat) * 111_320, (received.lng - previous.lng) * Math.cos(received.lat * Math.PI / 180) * 111_320)
+  if (previous.timestamp !== undefined && received.timestamp !== undefined && distance > elapsed * 28 + 60) return undefined
   if (shape) {
     const route = indexRoute(shape)
     const last = projectToRoute(route, previous, false), next = projectToRoute(route, received, false)
     if (last && next && Math.max(last.distance, next.distance) <= 12 && last.offset - next.offset > .75 && last.offset - next.offset <= 30) {
       const backwards = (point: BusFix, offset: number) => point.bearing !== undefined
         && Math.cos((point.bearing - (routePosition(route, offset).bearing ?? 0)) * Math.PI / 180) < -.5
-      if (rail || !backwards(previous, last.offset) || !backwards(received, next.offset) || (received.speed ?? 0) <= 3) {
-        return { target: previous, duration: 0, ignored: true }
-      }
+      if (rail || !backwards(previous, last.offset) || !backwards(received, next.offset) || (received.speed ?? 0) <= 3) return { stay: true }
     }
   }
-  if (drawn.lat === received.lat && drawn.lng === received.lng) return { target: received, duration: 0 }
-  const path = shape && pathBetweenVehiclePoints(shape, drawn, received, { rail, via: previous })
-  if (shape && !path && guardBusPlayback(shape, previous, received, drawn, received)) return { target: previous, duration: 0, ignored: true }
-  // Time the displayed distance, not just the packet interval. Never rush to catch up with the feed.
-  const cadence = timestamp > 0 && priorTimestamp > 0 ? timestamp - priorTimestamp : 5
-  const pointAt = path ?? ((t: number) => interpolateVehicle(drawn, received, t))
-  let maxStep = 0
-  let last = drawn
-  for (let i = 1; i <= 24; i++) {
-    const point = pointAt(i / 24)
-    maxStep = Math.max(maxStep, Math.hypot((point.lat - last.lat) * 111_320,
-      (point.lng - last.lng) * Math.cos(point.lat * Math.PI / 180) * 111_320))
-    last = point
-  }
-  // A verified rail path can catch up as soon as the fix arrives; it does not
-  // need to spend the whole polling interval approaching the measured position.
-  const smoothing = mappedRail && path ? Math.min(2500, cadence * 650) : Math.min(15_000, cadence * 950)
-  const duration = Math.max(1000, smoothing, maxStep * 24 * 60)
-  return { target: received, path, duration }
+  const path = shape && pathBetweenVehiclePoints(shape, previous, received, { rail })
+  if (shape && !path && distance > 0 && guardBusPlayback(shape, previous, received, previous, received)) return undefined
+  return { path }
 }
 
 export function isDwellingAtStop(vehicle: Pick<Vehicle, 'stopStatus' | 'stopId' | 'speed' | 'timestamp' | 'signalLost'>, now: number) {
   const age = vehicle.timestamp === undefined ? Infinity : now - vehicle.timestamp * 1000
   return !vehicle.signalLost && vehicle.stopStatus === 'stopped' && Boolean(vehicle.stopId)
-    && vehicle.speed !== undefined && vehicle.speed >= 0 && vehicle.speed <= .5 && age >= -2000 && age <= 25_000
+    && vehicle.speed !== undefined && vehicle.speed >= 0 && vehicle.speed <= .5 && age >= -30_000 && age <= 40_000
 }
 
 export function interpolateVehicle(from: VehiclePosition, to: VehiclePosition, progress: number): VehiclePosition {
@@ -311,7 +278,7 @@ export function vehicleJourney(vehicle: Pick<Vehicle, 'tripId' | 'stopId' | 'sto
   const current = stops[index]
   const destination = current?.headsign || trip?.headsign || stops.at(-1)?.name
   const firstUpcoming = index + (vehicle.stopStatus === 'stopped' ? 1 : 0)
-  const upcoming = index < 0 ? undefined : stops.slice(firstUpcoming, firstUpcoming + 5)
+  const upcoming = index < 0 ? undefined : stops.slice(firstUpcoming)
   return { ...(destination ? { destination } : {}), ...(upcoming ? { upcoming } : {}) }
 }
 

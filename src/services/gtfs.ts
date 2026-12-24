@@ -5,6 +5,7 @@ import type {
   Bounds,
   LatLng,
   Route,
+  ServiceCalendar,
   Shape,
   StaticNetwork,
   Stop,
@@ -13,6 +14,7 @@ import type {
 } from '../types/transit'
 
 import tramRailPaths from '../constants/tramRailPaths.json'
+import { createHeadsignFormatter } from '../utils/headsign'
 import { findRailPath } from '../utils/tramRails'
 
 const mappedRailPaths = new Map(Object.entries(tramRailPaths).map(([id, path]) => [id, path.map(([lat, lng]) => ({ lat, lng }))]))
@@ -24,6 +26,8 @@ type ShapePoint = LatLng & {
 }
 
 const REQUIRED_FILES = new Set(['stops.txt', 'routes.txt', 'trips.txt', 'shapes.txt', 'stop_times.txt'])
+// A feed may describe its service days in either file.
+const OPTIONAL_FILES = new Set(['calendar.txt', 'calendar_dates.txt'])
 // Generous: the archive weighs about 2.6 MB and may arrive over a slow mobile network.
 const DOWNLOAD_TIMEOUT_MS = 90_000
 
@@ -36,7 +40,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
 
   const archive = new Uint8Array(await response.arrayBuffer())
   const files = unzipSync(archive, {
-    filter: (file) => REQUIRED_FILES.has(file.name),
+    filter: (file) => REQUIRED_FILES.has(file.name) || OPTIONAL_FILES.has(file.name),
   })
 
   for (const fileName of REQUIRED_FILES) {
@@ -47,7 +51,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
 
   const stops = parseStops(strFromU8(files['stops.txt']))
   const routes = parseRoutes(strFromU8(files['routes.txt']))
-  const { tripsById, tripRouteIds, tripShapeIds, shapeRouteIds } = parseTrips(strFromU8(files['trips.txt']))
+  const { tripsById, tripRouteIds, tripShapeIds, shapeRouteIds } = parseTrips(strFromU8(files['trips.txt']), createHeadsignFormatter(stops.map(({ name }) => name)))
   const shapes = parseShapes(strFromU8(files['shapes.txt']), shapeRouteIds)
   const stopsById = Object.fromEntries(stops.map((stop) => [stop.id, stop]))
   const routesById = Object.fromEntries(routes.map((route) => [route.id, route]))
@@ -57,7 +61,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
     }
   }
 
-  const { routeIdsByStopId, tripStopsByTripId } = parseStopTimes(
+  const { routeIdsByStopId, tripStopsByTripId, times } = parseStopTimes(
     strFromU8(files['stop_times.txt']),
     tripsById,
     stopsById,
@@ -75,6 +79,7 @@ export async function loadStaticNetwork(): Promise<StaticNetwork> {
     tripShapeIds,
     tripsById,
     tripStopsByTripId,
+    timetable: { times, services: parseServices(files) },
   }
 }
 
@@ -122,7 +127,7 @@ function parseRoutes(csv: string): Route[] {
     .sort((a, b) => a.sortOrder - b.sortOrder || a.shortName.localeCompare(b.shortName, 'fr'))
 }
 
-function parseTrips(csv: string) {
+function parseTrips(csv: string, formatHeadsign: (headsign: string) => string) {
   const tripsById: Record<string, TripInfo> = {}
   const tripRouteIds: Record<string, string> = {}
   const tripShapeIds: Record<string, string> = {}
@@ -141,8 +146,9 @@ function parseTrips(csv: string) {
     tripsById[tripId] = {
       id: tripId,
       routeId,
+      serviceId: row.service_id?.trim() || undefined,
       shapeId,
-      headsign: row.trip_headsign?.trim() || undefined,
+      headsign: row.trip_headsign?.trim() ? formatHeadsign(row.trip_headsign.trim()) : undefined,
       directionId: Number.isFinite(directionId) ? directionId : undefined,
     }
 
@@ -164,7 +170,7 @@ function parseTrips(csv: string) {
 
 function parseStopTimes(csv: string, tripsById: Record<string, TripInfo>, stopsById: Record<string, Stop>) {
   const routeIdsByStopId = new Map<string, Set<string>>()
-  const tripStops = new Map<string, TripStop[]>()
+  const tripStops = new Map<string, Array<{ point: TripStop; time: number }>>()
 
   for (const row of parseCsv(csv)) {
     const tripId = row.trip_id?.trim()
@@ -183,23 +189,51 @@ function parseStopTimes(csv: string, tripsById: Record<string, TripInfo>, stopsB
     const sequence = Number(row.stop_sequence)
     if (!row.stop_sequence?.trim() || !Number.isInteger(sequence) || sequence < 0) continue
     const points = tripStops.get(tripId) ?? []
-    points.push({ stopId, stationId: stop.parentStation ?? stop.id, sequence, name: stop.parentStationName ?? stop.name,
-      headsign: row.stop_headsign?.trim() || trip.headsign })
+    points.push({ time: parseGtfsTime(row.departure_time || row.arrival_time), point: { stopId, stationId: stop.parentStation ?? stop.id, sequence,
+      name: stop.parentStationName ?? stop.name, headsign: row.stop_headsign?.trim() || trip.headsign } })
     tripStops.set(tripId, points)
   }
 
   // Thousands of trips share a few hundred stop lists. Sharing the arrays survives the worker's structured clone.
   const patterns = new Map<string, TripStop[]>()
   const tripStopsByTripId: Record<string, TripStop[]> = {}
-  for (const [tripId, points] of tripStops) {
-    points.sort((a, b) => a.sequence - b.sequence)
+  // One flat array for every departure time: a trip reads its own from `timesAt`, in stop order.
+  const times = new Int32Array(Array.from(tripStops.values()).reduce((total, rows) => total + rows.length, 0))
+  let next = 0
+  for (const [tripId, rows] of tripStops) {
+    rows.sort((a, b) => a.point.sequence - b.point.sequence)
+    tripsById[tripId].timesAt = next
+    for (const { time } of rows) times[next++] = time
+    const points = rows.map(({ point }) => point)
     const key = JSON.stringify(points.map(({ stopId, sequence, headsign }) => [stopId, sequence, headsign]))
     const shared = patterns.get(key) ?? points
     patterns.set(key, shared)
     tripStopsByTripId[tripId] = shared
   }
 
-  return { routeIdsByStopId, tripStopsByTripId }
+  return { routeIdsByStopId, tripStopsByTripId, times }
+}
+
+/** Seconds since the start of the service day (may exceed 24 h), or -1. */
+function parseGtfsTime(value: string | undefined) {
+  const match = value?.trim().match(/^(\d{1,2}):(\d{2}):(\d{2})$/)
+  return match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : -1
+}
+
+function parseServices(files: Record<string, Uint8Array>): Record<string, ServiceCalendar> {
+  const services: Record<string, ServiceCalendar> = {}
+  const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  for (const row of files['calendar.txt'] ? parseCsv(strFromU8(files['calendar.txt'])) : []) {
+    const id = row.service_id?.trim()
+    if (id) services[id] = { weekdays: days.map((day) => row[day]?.trim() === '1'), startDate: row.start_date?.trim() ?? '', endDate: row.end_date?.trim() ?? '', exceptions: {} }
+  }
+  for (const row of files['calendar_dates.txt'] ? parseCsv(strFromU8(files['calendar_dates.txt'])) : []) {
+    const id = row.service_id?.trim(), date = row.date?.trim(), type = Number(row.exception_type)
+    if (!id || !date || (type !== 1 && type !== 2)) continue
+    services[id] ??= { weekdays: [], startDate: '', endDate: '', exceptions: {} }
+    services[id].exceptions[date] = type
+  }
+  return services
 }
 
 function attachStopRouteMetadata(

@@ -20,14 +20,13 @@ test('un mauvais relevé lointain ou en arrière ne devient pas un trajet sur le
  assert.ok(motion.matchTramFix?.(rail,fix(220,0,20),last))
 })
 
-test('sur voie confirmée, une petite correction atteint sa cible sans attendre le paquet suivant',()=>{
+test('entre deux relevés sur voie confirmée, le tram part de l’un et arrive à l’autre',()=>{
  const last=fix(160,0,10), next=fix(195,0,20)
- const plan=motion.confirmedVehiclePlayback(last,next,last,rail,{rail:true,mappedRail:true})
- assert.ok(plan.path && plan.duration<=2500 && plan.duration>=2100)
- assert.ok(Math.abs(plan.path(0).lat-last.lat)<1e-10)
- assert.ok(Math.abs(plan.path(1).lat-next.lat)<1e-10)
+ const {path}=motion.confirmedSegment(last,next,rail,true)
+ assert.ok(Math.abs(path(0).lat-last.lat)<1e-10)
+ assert.ok(Math.abs(path(1).lat-next.lat)<1e-10)
  const coordinates = ({lat,lng})=>[lat,lng]
- assert.deepEqual(coordinates(plan.path(10)),coordinates(plan.path(1)))
+ assert.deepEqual(coordinates(path(10)),coordinates(path(1)))
 })
 
 test('la voie est reconnue par sa géométrie et son sens, quel que soit l’identifiant du tracé',()=>{
@@ -37,4 +36,12 @@ test('la voie est reconnue par sa géométrie et son sens, quel que soit l’ide
  assert.equal(findRailPath('T1',[fix(401,290),fix(399,2),fix(2,1)],rails),back)
  assert.equal(findRailPath('T1',[fix(0,0),fix(200,60),fix(400,300)],rails),undefined,'service dévié : tracé GTFS conservé')
  assert.equal(findRailPath('C4',out,rails),undefined)
+})
+
+test('un écart GPS de rue étroite n’interrompt pas un tram déjà suivi, mais ne sert pas à le placer la première fois',()=>{
+ const last=fix(160,0,10)
+ const matched=motion.matchTramFix(rail,fix(240,70,20),last)
+ assert.ok(matched && Math.abs(matched.lng-.2)<1e-10 && matched.lat>last.lat)
+ assert.equal(motion.matchTramFix(rail,fix(240,70,20)),undefined)
+ assert.equal(motion.matchTramFix(rail,fix(590,70,20),last),undefined,'430 m en 10 s : invraisemblable')
 })

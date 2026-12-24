@@ -6,11 +6,12 @@ const bus = { id: '42', label: '42', lat: 48, lng: .2, timestamp: 100, status: '
 const packet = (vehicles, feedTimestamp, fetchedAt = feedTimestamp * 1000) => ({ vehicles, feedTimestamp, fetchedAt })
 const update = (state, vehicles, time, fetchedAt) => motion.reconcileFleet?.(state, packet(vehicles, time, fetchedAt))
 
-test('une omission ne retire pas le véhicule et le retour reprend la même identité', () => {
+test('un véhicule oublié par un paquet n’est pas déclaré perdu ; il l’est quand son relevé vieillit', () => {
   const first = update(undefined, [bus], 100)
   const missing = update(first, [], 105)
   assert.equal(missing?.vehicles[0]?.id, bus.id)
-  assert.equal(missing.vehicles[0].signalLost, true)
+  assert.equal(missing.vehicles[0].signalLost, false)
+  assert.equal(update(missing, [], 150).vehicles[0].signalLost, true)
   const restored = update(missing, [{ ...bus, timestamp: 110, lng: .201 }], 110)
   assert.equal(restored.vehicles[0].lng, .201)
   assert.equal(restored.vehicles[0].signalLost, false)
@@ -23,12 +24,12 @@ test('les réponses anciennes ne font pas reculer le véhicule ni réinitialiser
   assert.equal(old?.vehicles[0]?.lng, .201)
   const oldPosition = update(old, [bus], 107)
   assert.equal(oldPosition.vehicles[0].lng, .201)
-  assert.deepEqual(update(oldPosition, [], 142).vehicles, [])
+  assert.deepEqual(update(oldPosition, [], 168).vehicles, [])
 })
 
 test('un même paquet répété ne prolonge pas indéfiniment une position', () => {
   const first = update(undefined, [bus], 100)
-  const repeated = update(first, [bus], 100, 140_000)
+  const repeated = update(first, [bus], 100, 161_000)
   assert.deepEqual(repeated?.vehicles, [])
 })
 

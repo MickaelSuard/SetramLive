@@ -1,90 +1,73 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { StaticNetwork, Vehicle } from '../types/transit'
-import { advanceBusClock, advanceBusPose, confirmedVehiclePlayback, interpolateVehicle, matchTramFix, playbackExpired, samePlaybackVehicle, tramFallbackBearing } from '../utils/vehicle'
+import { feedNow } from '../utils/feedClock'
+import { advancePlayhead, DISPLAY_DELAY_MS, drawnVehicle, receiveFix } from '../utils/playback'
+import type { Timeline } from '../utils/playback'
+import { advanceBusPose } from '../utils/vehicle'
 import type { VehiclePosition } from '../utils/vehicle'
 import { advanceTramPose } from '../utils/vehicleModels'
 import type { TramPose } from '../utils/vehicleModels'
 
-type PlaybackPath = (progress: number) => VehiclePosition
-type Track = { from: VehiclePosition; to: Vehicle; target: VehiclePosition & Pick<Vehicle, 'timestamp'>; start: number; duration: number; path?: PlaybackPath; shapeId?: string; railMatched?: boolean; awaitingRail?: boolean }
 type AnimatedVehicle = Vehicle & VehiclePosition & { trail?: readonly VehiclePosition[]; steering?: number; wheelPhase?: number; tramPose?: TramPose }
 type WheelState = { position: VehiclePosition; tripId?: string; phase: number; steering: number }
 const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz.
 
-function positionAt(track: Track, time: number) {
-  const progress = track.duration ? (time - track.start) / track.duration : 1
-  // Both ends can be whole vehicles: keep the position only, or an old fix would overwrite the current line and status.
-  const { lat, lng, bearing, alongRoute }: VehiclePosition = track.path?.(progress) ?? interpolateVehicle(track.from, track.target, progress)
-  return { lat, lng, bearing, alongRoute }
-}
-
-export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
-  const tracks = useRef(new Map<string, Track>())
+/** Replays every vehicle's confirmed fixes, `DISPLAY_DELAY_MS` late. `shown` picks those to draw; the others keep their history. */
+export function useAnimatedVehicles(vehicles: Vehicle[], shown: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
+  const timelines = useRef(new Map<string, Timeline>())
   const trails = useRef(new Map<string, VehiclePosition[]>())
   const tramPoses = useRef(new Map<string, TramPose>())
   const busPoses = useRef(new Map<string, VehiclePosition>())
-  const playbackClock = useRef(0)
   const wheels = useRef(new Map<string, WheelState>())
-  const [frame, setFrame] = useState<AnimatedVehicle[]>(vehicles)
+  const visible = useRef(new Set<string>())
+  const changed = useRef(true)
+  const [frame, setFrame] = useState<AnimatedVehicle[]>([])
   const shapes = useMemo(() => new Map(network?.shapes.map(shape => [shape.id, shape])), [network])
 
   useEffect(() => {
-    if (!enabled) return
-    const prior = tracks.current
-    const now = performance.now()
-    const next = new Map(vehicles.map(vehicle => {
+    visible.current = new Set(shown.map(({ id }) => id))
+    changed.current = true
+  }, [shown])
+
+  useEffect(() => {
+    const prior = timelines.current
+    const next = new Map<string, Timeline>()
+    for (const vehicle of vehicles) {
       const old = prior.get(vehicle.id)
-      if (old && old.to.tripId !== vehicle.tripId) trails.current.delete(vehicle.id)
       const shapeId = vehicle.tripId ? network?.tripShapeIds[vehicle.tripId] : undefined
-      const geometry = shapeId ? shapes.get(shapeId) : undefined
-      const shape = geometry?.points
-      const rail = vehicle.route?.type === 'Tram'
-      const moving = (point: Vehicle) => (point.speed ?? 0) > (rail ? 3 : .5)
-      if (old && !geometry?.mappedRails && old.to.lat === vehicle.lat && old.to.lng === vehicle.lng && old.to.bearing === vehicle.bearing && old.to.status === vehicle.status && old.to.signalLost === vehicle.signalLost
-        && old.shapeId === shapeId && old.to.tripId === vehicle.tripId && moving(vehicle) === moving(old.to) && old.to.route?.type === vehicle.route?.type) {
-        // A repeated position confirms the target: keep its age current so a long stop is not taken for a gap.
-        const confirmed = old.target.lat === vehicle.lat && old.target.lng === vehicle.lng
-        return [vehicle.id, { ...old, to: vehicle, target: confirmed ? { ...old.target, timestamp: vehicle.timestamp } : old.target }]
-      }
-      const expired = old !== undefined && playbackExpired(old.target, old.to.timestamp, vehicle)
-      if (expired) for (const history of [trails, tramPoses, busPoses, wheels]) history.current.delete(vehicle.id)
-      const active = samePlaybackVehicle(old?.to, vehicle) && !expired ? old : undefined
-      const sameTrip = active?.to.tripId === vehicle.tripId
-      const priorRail = sameTrip && active?.shapeId === shapeId && active?.railMatched ? active.target : undefined
-      const useMappedRail = rail && geometry?.mappedRails && shape
-      const match = useMappedRail ? matchTramFix(useMappedRail, vehicle, priorRail) : undefined
-      if (priorRail && active && !match) return [vehicle.id, { ...active, to: { ...vehicle, signalLost: true, dwelling: false } }]
-      if (useMappedRail && !match) return [vehicle.id, { from: vehicle, target: vehicle, to: vehicle, shapeId, start: playbackClock.current, duration: 0, awaitingRail: true }]
-      const received = match ?? vehicle
-      const from = active && !active.awaitingRail ? positionAt(active, playbackClock.current) : received
-      const priorTarget = active?.awaitingRail ? undefined : match && !priorRail && sameTrip && active ? { ...active.target, timestamp: undefined } : active?.target
-      const plan = confirmedVehiclePlayback(priorTarget, received, from, active && !sameTrip ? undefined : shape, { rail, mappedRail: Boolean(match) })
-      if (plan.ignored && active) return [vehicle.id, { ...active, to: vehicle }]
-      const fallbackBearing = rail && active && !match && !plan.path ? tramFallbackBearing(active.target, vehicle, from.bearing) : undefined
-      const target = fallbackBearing === undefined ? plan.target : { ...plan.target, bearing: fallbackBearing }
-      return [vehicle.id, { from, to: vehicle, target, path: plan.path, start: playbackClock.current, shapeId, duration: plan.duration, railMatched: Boolean(match) }]
-    }))
-    tracks.current = next
-    for (const id of trails.current.keys()) if (!next.has(id)) trails.current.delete(id)
-    for (const id of tramPoses.current.keys()) if (!next.has(id)) tramPoses.current.delete(id)
-    for (const id of busPoses.current.keys()) if (!next.has(id)) busPoses.current.delete(id)
-    for (const id of wheels.current.keys()) if (!next.has(id)) wheels.current.delete(id)
-    const trackList = Array.from(next.values()).filter(track => !track.awaitingRail)
+      const timeline = receiveFix(old, vehicle, feedNow(), shapeId, shapeId ? shapes.get(shapeId) : undefined)
+      if (timeline) next.set(vehicle.id, timeline)
+      // A history that starts over must not leave its trail or its heading behind.
+      if (old && timeline?.fixes[0].time !== old.fixes[0].time) for (const history of [trails, tramPoses, busPoses, wheels]) history.current.delete(vehicle.id)
+    }
+    timelines.current = next
+    changed.current = true
+    for (const history of [trails, tramPoses, busPoses, wheels]) for (const id of history.current.keys()) if (!next.has(id)) history.current.delete(id)
+  }, [vehicles, network, shapes])
+
+  useEffect(() => {
+    if (!enabled) return
     let raf = 0
-    let last = -Infinity
-    let clockSample = now
+    let last = performance.now()
+    const drawn = new Map<string, string>()
     const tick = (time: number) => {
-      const done = trackList.every(track => playbackClock.current - track.start >= track.duration)
-      if (done || time - last >= FRAME_MS) {
-        playbackClock.current = advanceBusClock(playbackClock.current, time - clockSample)
-        clockSample = time
+      raf = requestAnimationFrame(tick)
+      if (time - last >= FRAME_MS) {
+        const elapsed = time - last
         last = time
-        const positions = trackList.map(track => {
-          const point = { ...track.to, ...positionAt(track, playbackClock.current) }
-          const stop = track.railMatched ? track.target : track.to
-          if (Math.hypot(point.lat - stop.lat, point.lng - stop.lng) > 1e-8) point.dwelling = false
+        const target = feedNow() - DISPLAY_DELAY_MS
+        for (const timeline of timelines.current.values()) advancePlayhead(timeline, target, elapsed)
+        const points = Array.from(timelines.current.values()).filter(({ vehicle }) => visible.current.has(vehicle.id)).map((timeline) => ({ timeline, point: drawnVehicle(timeline) }))
+        // At night, or when everything is at a stop, there is nothing to redraw.
+        for (const { point } of points) {
+          const key = `${point.lat},${point.lng},${point.dwelling}`
+          if (drawn.get(point.id) !== key) { drawn.set(point.id, key); changed.current = true }
+        }
+        if (!changed.current) return
+        changed.current = false
+        const positions = points.map(({ timeline, point }) => {
           if (point.route?.type === 'Tram') return point
-          const pose = advanceBusPose(point, busPoses.current.get(point.id), track.shapeId ? shapes.get(track.shapeId)?.points : undefined)
+          const pose = advanceBusPose(point, busPoses.current.get(point.id), timeline.shapeId ? shapes.get(timeline.shapeId)?.points : undefined)
           busPoses.current.set(point.id, pose)
           return { ...point, bearing: pose.bearing }
         })
@@ -118,11 +101,10 @@ export function useAnimatedVehicles(vehicles: Vehicle[], traceTrams = false, ena
           return { ...vehicle, trail, tramPose }
         }) : positions)
       }
-      if (!done) raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [vehicles, traceTrams, enabled, network, shapes])
+  }, [traceTrams, enabled, shapes])
 
   return frame
 }
