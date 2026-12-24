@@ -1,10 +1,11 @@
 // Measures the ground along the lines for the driver's view, from IGN surveys (Licence Ouverte 2.0):
 //   node scripts/survey.mjs <work> public [cell ...]      (needs ffmpeg for the pictures)
-// Writes public/relief (heights, LiDAR HD), public/sol (ground colour, aerial photograph without cars, trees and shadows)
-// and <work>/mesures (trees and roof colours), read by streets.mjs and buildings.mjs. Finished cells are not measured again.
+// Writes public/relief (bare ground, LiDAR HD), public/sol (ground colour, aerial photograph without cars, trees and shadows)
+// <work>/mesures (trees and roof colours) and <work>/niveaux.json (bridges and underpasses), read by streets.mjs and buildings.mjs. Finished cells are not measured again.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { CELL } from '../src/utils/buildings.ts'
+import { chooseLevels, indexRoute, legsOf, shapeGround } from '../src/utils/levels.ts'
 import { decodeRelief, encodeRelief, heightAt, NODES } from '../src/utils/relief.ts'
 
 const [work, out, ...only] = process.argv.slice(2), read = (name) => JSON.parse(readFileSync(`${work}/${name}.json`, 'utf8'))
@@ -88,9 +89,9 @@ const PATHS = /Sentier|Escalier|Chemin|empierrée|cyclable/
 for (const { geometry, properties } of read('routes')) {
   const points = geometry.coordinates.map(([lng, lat, z]) => [lat, lng, z]), place = Number(properties.position_par_rapport_au_sol) || 0
   if (PATHS.test(properties.nature) || !points.every(([, , z]) => z > 20 && z < 200) || !driven(points)) continue
-  (place > 0 ? spans : place < 0 ? tunnels : ordinary).push({ points, half: (Number(properties.largeur_de_chaussee) || 6) / 2 + 3 })
+  (place > 0 ? spans : place < 0 ? tunnels : ordinary).push({ id: properties.cleabs, points, half: (Number(properties.largeur_de_chaussee) || 6) / 2 + 3 })
 }
-for (const { points, tags } of read('osm').tracks) if (tags.bridge) spans.push({ points: points.map(([lat, lng]) => [lat, lng]), half: 4 })
+for (const { points, tags } of read('osm').tracks) if (tags.bridge) spans.push({ points: points.map(([lat, lng]) => [lat, lng]), half: 4, rail: true })
 
 async function survey(key, full) {
   const [i, j] = key.split('_').map(Number), south = i * CELL.lat, west = j * CELL.lng, KX = KY * Math.cos((south + CELL.lat / 2) * Math.PI / 180)
@@ -199,24 +200,9 @@ for (const { points } of spans) if (points[0].length < 3) { // no height of its 
   for (let k = 1; k < points.length; k++) lengths.push(lengths[k - 1] + Math.hypot((points[k][0] - points[k - 1][0]) * KY, (points[k][1] - points[k - 1][1]) * KY * .669))
   points.forEach((p, k) => { p[2] = ends.includes(undefined) ? -Infinity : ends[0] + (ends[1] - ends[0]) * lengths[k] / lengths.at(-1) })
 }
+// Which of them shapes the ground depends on the route being driven: src/utils/levels.ts decides, on the phone.
+const levels = [[spans, false], [sunken, true], [tunnels, true]].flatMap(([list, under]) => list.filter(({ points }) => points.every(([, , z]) => Number.isFinite(z))).map(({ id, points, half, rail }) => ({ id, under, rail: Boolean(rail), half, points })))
 const formed = new Map([...sheets].map(([key, sheet]) => [key, sheet.slice()]))
-for (const [list, under] of [[spans, false], [sunken, true], [tunnels, true]]) for (const { points, half } of list) {
-  const lats = points.map((p) => p[0]), lngs = points.map((p) => p[1]), reach = half + 3, east = KY * .669
-  for (let i = Math.floor((Math.min(...lats) - .0002) / CELL.lat); i <= Math.floor((Math.max(...lats) + .0002) / CELL.lat); i++) for (let j = Math.floor((Math.min(...lngs) - .0003) / CELL.lng); j <= Math.floor((Math.max(...lngs) + .0003) / CELL.lng); j++) {
-    const sheet = formed.get(`${i}_${j}`), row = (lat) => (lat / CELL.lat - i) * last, column = (lng) => (lng / CELL.lng - j) * last
-    if (!sheet) continue
-    for (let y = Math.max(0, Math.floor(row(Math.min(...lats)) - 4)); y <= Math.min(last, row(Math.max(...lats)) + 4); y++) for (let x = Math.max(0, Math.floor(column(Math.min(...lngs)) - 4)); x <= Math.min(last, column(Math.max(...lngs)) + 4); x++) {
-      const lat = (i + y / last) * CELL.lat, lng = (j + x / last) * CELL.lng
-      let near = reach, value
-      for (let k = 0; k < points.length - 1; k++) {
-        const ax = (points[k][1] - lng) * east, ay = (points[k][0] - lat) * KY, ex = (points[k + 1][1] - points[k][1]) * east, ey = (points[k + 1][0] - points[k][0]) * KY, t = Math.max(0, Math.min(1, -(ax * ex + ay * ey) / (ex * ex + ey * ey || 1))), off = Math.hypot(ax + ex * t, ay + ey * t)
-        if (off < near) { near = off; value = points[k][2] + (points[k + 1][2] - points[k][2]) * t }
-      }
-      const n = y * NODES + x
-      if (Number.isFinite(value) && (under ? value < sheet[n] : value > sheet[n])) sheet[n] = value
-    }
-  }
-}
 
 // Neighbouring cells are read apart: their shared edge gets a single height, without a step in the street.
 let worst = 0
@@ -231,5 +217,34 @@ for (const [key, own] of formed) {
   // The four cells around a corner, seen from any of them.
   for (const a of [0, 1]) for (const b of [0, 1]) join([-1, 0].flatMap((c) => [-1, 0].map((d) => [at(a + c, b + d), (c ? last : 0) * NODES + (d ? last : 0)])))
 }
+
+// Where surveys still contradict each other along a line, its street would jump: no street here climbs more than STEEP.
+const STEEP = .11, evened = [], legs = traces.flatMap((line) => legsOf(levels, line.map(([lat, lng]) => ({ lat, lng }))))
+// Slopes evened for one line can disturb another: go round again until none is left.
+for (let round = 0, before = -1; round < 6 && evened.length !== before; round++) { before = evened.length; for (const leg of legs) {
+  const line = leg.map(({ lat, lng }) => [lat, lng]), all = [...levels, ...evened], route = indexRoute(leg), choices = chooseLevels(all, route), shaped = new Map(), spots = []
+  walk(line, (p) => { const q = spots.at(-1); if (!q || Math.hypot((p[0] - q[0]) * KY, (p[1] - q[1]) * KY * .669) > 3) spots.push([p[0], p[1]]) })
+  const height = (lat, lng) => {
+    const i = Math.floor(lat / CELL.lat), j = Math.floor(lng / CELL.lng), key = `${i}_${j}`
+    if (!shaped.has(key)) shaped.set(key, formed.has(key) ? shapeGround(formed.get(key), i, j, all, choices, route) : undefined)
+    return shaped.get(key) && heightAt(shaped.get(key), lng / CELL.lng - j, lat / CELL.lat - i)
+  }
+  const at = [0], real = spots.map(([lat, lng]) => height(lat, lng))
+  for (let k = 1; k < spots.length; k++) at.push(at[k - 1] + Math.hypot((spots[k][0] - spots[k - 1][0]) * KY, (spots[k][1] - spots[k - 1][1]) * KY * .669))
+  const known = real.map((v, k) => v === undefined ? undefined : k).filter((k) => k !== undefined), low = [...real], high = [...real]
+  for (const order of [known, [...known].reverse()]) for (let n = 1; n < order.length; n++) { const k = order[n], l = order[n - 1], most = Math.abs(at[k] - at[l]) * STEEP; low[k] = Math.min(low[k], low[l] + most); high[k] = Math.max(high[k], high[l] - most) }
+  // The lane is a few metres to the right of the published way: it must not run along the edge of a wall.
+  const aside = (k) => { const a = spots[Math.max(0, k - 1)], b = spots[Math.min(spots.length - 1, k + 1)], north = (b[0] - a[0]) * KY, east = (b[1] - a[1]) * KY * .669, l = Math.hypot(north, east) || 1; return height(spots[k][0] - east / l * 4 / KY, spots[k][1] + north / l * 4 / KY / .669) }
+  const even = real.map((v, k) => v === undefined ? undefined : (low[k] + high[k]) / 2), off = (k) => even[k] !== undefined && (Math.abs(even[k] - real[k]) > .2 || Math.abs((aside(k) ?? real[k]) - even[k]) > 1.8)
+  for (let from = 0; from < spots.length; from++) {
+    if (!off(from)) continue
+    let to = from
+    while (to + 1 < spots.length && [1, 2, 3, 4].some((n) => off(to + n))) to++
+    const points = spots.slice(Math.max(0, from - 2), to + 3).map(([lat, lng], n) => [lat, lng, even[Math.max(0, from - 2) + n]]).filter(([, , z]) => z !== undefined)
+    if (points.length > 1) evened.push({ under: false, even: true, rail: false, half: 9, points })
+    from = to
+  }
+} }
+writeFileSync(`${work}/niveaux.json`, JSON.stringify([...levels, ...evened]))
 for (const [key, sheet] of formed) writeFileSync(`${out}/relief/${key}.bin`, encodeRelief(sheet))
-console.log(`${done} cellules prêtes, ${failed} en échec ; ${sunken.length} rues sous un talus ; écart le plus grand entre voisines ${worst.toFixed(2)} m`)
+console.log(`${done} cellules prêtes, ${failed} en échec ; ${sunken.length} rues sous un talus ; ${evened.length} pentes adoucies ; écart le plus grand entre voisines ${worst.toFixed(2)} m`)

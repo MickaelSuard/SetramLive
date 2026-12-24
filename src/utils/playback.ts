@@ -145,5 +145,7 @@ export function drawnVehicle({ fixes, playhead, vehicle }: Timeline): Vehicle & 
   const shown = from.vehicle.route && from.vehicle.tripId !== vehicle.tripId ? from.vehicle : vehicle
   // The next stop at that moment, not the one half a minute later.
   const upcomingStops = shown === vehicle && from.vehicle.tripId === vehicle.tripId ? from.vehicle.upcomingStops ?? vehicle.upcomingStops : shown.upcomingStops
-  return { ...shown, upcomingStops, signalLost: vehicle.signalLost, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: to && !to.jump ? speedAt(at, progress, (to.time - from.time) / 1000) : 0, lat, lng, bearing, alongRoute }
+  // Alongside a stop, that one; not the next, which the feed already gives.
+  const stopName = from.vehicle.dwelling && from.vehicle.stopName ? from.vehicle.stopName : shown.stopName
+  return { ...shown, upcomingStops, stopName, signalLost: vehicle.signalLost, waiting: vehicle.waiting, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: to && !to.jump ? speedAt(at, progress, (to.time - from.time) / 1000) : 0, lat, lng, bearing, alongRoute }
 }

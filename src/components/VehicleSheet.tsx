@@ -7,9 +7,10 @@ import { tripStopTimes } from '../utils/timetable'
 import { Delay } from './Delay'
 import { RouteBadge } from './RouteBadge'
 
-export function VehicleHead({ vehicle, late, brief, onClose }: { vehicle?: Vehicle; late?: number; brief?: boolean; onClose: () => void }) {
+export function VehicleHead({ vehicle, late, departure, brief, onClose }: { vehicle?: Vehicle; late?: number; departure?: number; brief?: boolean; onClose: () => void }) {
   const tram = vehicle?.route?.type === 'Tram'
   const state = !vehicle || brief ? undefined : vehicle.signalLost ? `signal perdu, vu il y a ${formatAge(vehicle.timestamp)}`
+    : vehicle.waiting ? departure ? `au terminus, départ à ${formatTime(departure)}` : 'en attente au terminus'
     : vehicle.dwelling && vehicle.stopName ? `à quai, ${vehicle.stopName}` : formatSpeed(vehicle.speed)
   return (
     <div className="sheet-head">

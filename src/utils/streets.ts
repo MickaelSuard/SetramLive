@@ -34,6 +34,8 @@ export type Road = {
   /** Other streets meet it at its first or last point. */
   starts: boolean
   ends: boolean
+  /** The bridge it lies on, in the list of levels: drawn on the ground only when that one is raised. */
+  level?: number
 }
 export type Surface = 'concrete' | 'grass' | 'paving' | 'gravel' | 'asphalt'
 export const SURFACES: Surface[] = ['concrete', 'grass', 'paving', 'gravel', 'asphalt']
@@ -47,7 +49,7 @@ const BARRIERS: Array<Barrier['kind']> = ['hedge', 'wall', 'fence']
 export type Tree = LatLng & { height: number; reach: number; kind: 'broad' | 'conifer' | 'bush' }
 const TREES: Array<Tree['kind']> = ['broad', 'conifer', 'bush']
 /** A bridge over the street, with the height of its surface above the sea. */
-export type Deck = { points: Array<LatLng & { z: number }>; width: number }
+export type Deck = { points: Array<LatLng & { z: number }>; width: number; /** Drawn only while this level is not raised. */ level?: number }
 /** `angle` is the direction of the street, in radians from the east. */
 export type Crossing = LatLng & { angle: number; width: number }
 export type Streets = { roads: Road[]; tracks: Track[]; areas: Area[]; trees: Tree[]; crossings: Crossing[]; decks: Deck[]; barriers: Barrier[]; /** Masts holding the overhead wires. */ masts: LatLng[]; density: Uint8Array }
@@ -58,9 +60,9 @@ export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, b
   const u16 = (value: number) => { const v = Math.max(0, Math.min(65_535, Math.round(value))); bytes.push(v >> 8, v & 255) }
   const place = ({ lat, lng }: LatLng) => { u16((lng / CELL.lng - j + MARGIN) / SPAN * 65_535); u16((lat / CELL.lat - i + MARGIN) / SPAN * 65_535) }
   u16(roads.length)
-  for (const { points, width, lanes, oneway, urban, path, starts, ends, walk, lined, lit, cover, pavements, cycles } of roads) {
+  for (const { points, width, lanes, oneway, urban, path, starts, ends, walk, lined, lit, cover, pavements, cycles, level } of roads) {
     u8(width * 10); u8(Math.min(7, lanes) << 5 | Number(oneway) | Number(urban) << 1 | Number(path) << 2 | Number(starts) << 3 | Number(ends) << 4)
-    u8(Number(walk) | Number(lined) << 1 | Number(lit) << 2 | COVERS.indexOf(cover) << 3 | Number(cycles[0]) << 5 | Number(cycles[1]) << 6); pavements.forEach((metres) => u8(metres * 10)); u8(points.length)
+    u8(Number(walk) | Number(lined) << 1 | Number(lit) << 2 | COVERS.indexOf(cover) << 3 | Number(cycles[0]) << 5 | Number(cycles[1]) << 6 | Number(level !== undefined) << 7); if (level !== undefined) u16(level); pavements.forEach((metres) => u8(metres * 10)); u8(points.length)
     points.forEach(place)
   }
   u16(tracks.length)
@@ -72,7 +74,7 @@ export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, b
   u16(crossings.length)
   for (const crossing of crossings) { u8((crossing.angle % Math.PI + Math.PI) % Math.PI / Math.PI * 255); u8(crossing.width * 10); place(crossing) }
   u16(decks.length)
-  for (const { points, width } of decks) { u8(width * 10); u8(points.length); for (const p of points) { place(p); u16((p.z + 100) * 50) } }
+  for (const { points, width, level } of decks) { u8(width * 10); u16(level === undefined ? 0 : level + 1); u8(points.length); for (const p of points) { place(p); u16((p.z + 100) * 50) } }
   u16(barriers.length)
   for (const { points, kind, height } of barriers) { u8(BARRIERS.indexOf(kind)); u8(height * 10); u8(points.length); points.forEach(place) }
   u16(masts.length)
@@ -89,15 +91,15 @@ export function decodeStreets(buffer: ArrayBuffer, i: number, j: number): Street
   const several = <T>(size: number, read: () => T) => Array.from({ length: size }, read)
   return {
     roads: several(u16(), () => {
-      const width = u8() / 10, flags = u8(), more = u8(), pavements: [number, number] = [u8() / 10, u8() / 10]
+      const width = u8() / 10, flags = u8(), more = u8(), level = more & 128 ? u16() : undefined, pavements: [number, number] = [u8() / 10, u8() / 10]
       return { width, lanes: flags >> 5, oneway: Boolean(flags & 1), urban: Boolean(flags & 2), path: Boolean(flags & 4), starts: Boolean(flags & 8), ends: Boolean(flags & 16),
-        walk: Boolean(more & 1), lined: Boolean(more & 2), lit: Boolean(more & 4), cover: COVERS[more >> 3 & 3], cycles: [Boolean(more & 32), Boolean(more & 64)] as [boolean, boolean], pavements, points: several(u8(), place) }
+        walk: Boolean(more & 1), lined: Boolean(more & 2), lit: Boolean(more & 4), cover: COVERS[more >> 3 & 3], cycles: [Boolean(more & 32), Boolean(more & 64)] as [boolean, boolean], pavements, ...(level === undefined ? {} : { level }), points: several(u8(), place) }
     }),
     tracks: several(u16(), () => ({ surface: SURFACES[u8()], points: several(u8(), place) })),
     areas: several(u16(), () => { const cover = u8(); return { cover: cover ? COVERS[cover - 1] : undefined, ring: several(u16(), place) } }),
     trees: several(u16(), () => { const tree = u8(); return { height: (tree >> 2) / 2, kind: TREES[tree & 3], reach: u8() / 10, ...place() } }),
     crossings: several(u16(), () => ({ angle: u8() / 255 * Math.PI, width: u8() / 10, ...place() })),
-    decks: several(u16(), () => ({ width: u8() / 10, points: several(u8(), () => ({ ...place(), z: u16() / 50 - 100 })) })),
+    decks: several(u16(), () => { const width = u8() / 10, level = u16(); return { width, ...(level ? { level: level - 1 } : {}), points: several(u8(), () => ({ ...place(), z: u16() / 50 - 100 })) } }),
     barriers: several(u16(), () => ({ kind: BARRIERS[u8()], height: u8() / 10, points: several(u8(), place) })),
     masts: several(u16(), place),
     density: new Uint8Array(several((DENSITY + 1) ** 2, u8)),

@@ -88,6 +88,9 @@ export type Vehicle = LatLng & {
   timestamp?: number
   status?: string
   signalLost?: boolean
+  /** Stands at one end of its line, where vehicles stop reporting until they leave. */
+  atTerminus?: boolean
+  waiting?: boolean
   dwelling?: boolean
   route?: Route
 }

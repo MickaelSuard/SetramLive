@@ -14,6 +14,9 @@ import type {
 } from '../types/transit'
 
 import tramRailPaths from '../constants/tramRailPaths.json'
+import { readable } from '../utils/color'
+import { unpackNetwork } from '../utils/networkPack'
+import { serviceDay } from '../utils/timetable'
 import { createHeadsignFormatter } from '../utils/headsign'
 import { findRailPath } from '../utils/tramRails'
 
@@ -33,16 +36,31 @@ const DOWNLOAD_TIMEOUT_MS = 90_000
 
 const STORE = 'setram-gtfs'
 
-/** Hands over the network kept from the last visit at once, then the published one if it has changed since. */
+const NETWORK_URL = '/reseau.bin'
+/** Leaves the line free for the map while the network shipped with the site is enough. */
+const REFRESH_AFTER_MS = 12_000
+
+/**
+ * Hands over at once the network kept from the last visit, or else the light one shipped with the site; then the published
+ * one if it has changed since.
+ */
 export async function loadStaticNetwork(onNetwork: (network: StaticNetwork) => void) {
-  // Storage can be missing or refused, as in private browsing: every visit then downloads the archive first.
+  // Storage can be missing or refused, as in private browsing: every visit then starts from the light network.
   const store = await globalThis.caches?.open(STORE).catch(() => undefined)
   const kept = await store?.match(STATIC_GTFS_URL).then((response) => response?.arrayBuffer()).catch(() => undefined)
-  let saved = kept && new Uint8Array(kept)
+  let saved = kept && new Uint8Array(kept), source: string | undefined
   try {
     if (saved) onNetwork(readNetwork(saved))
   } catch {
     saved = undefined
+  }
+  if (!saved) {
+    const light = await shippedNetwork()
+    if (light) {
+      onNetwork(light.network)
+      source = light.source
+      await new Promise((done) => setTimeout(done, REFRESH_AFTER_MS))
+    }
   }
 
   const response = await fetch(STATIC_GTFS_URL, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) })
@@ -53,11 +71,46 @@ export async function loadStaticNetwork(onNetwork: (network: StaticNetwork) => v
 
   const archive = new Uint8Array(await response.arrayBuffer())
   if (saved?.length === archive.length && archive.every((byte, i) => byte === saved[i])) return
-  onNetwork(readNetwork(archive))
+  // The same archive as the one the light network was made from brings nothing but finer shapes: keep it for the next visit.
+  if (!source || await fingerprint(archive) !== source) onNetwork(readNetwork(archive))
   await store?.put(STATIC_GTFS_URL, new Response(archive)).catch(() => undefined)
 }
 
-function readNetwork(archive: Uint8Array): StaticNetwork {
+export async function fingerprint(archive: Uint8Array<ArrayBuffer>) {
+  const digest = await globalThis.crypto?.subtle?.digest('SHA-256', archive).catch(() => undefined)
+  return digest && Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function shippedNetwork() {
+  try {
+    const response = await fetch(NETWORK_URL)
+    // A single-page host may answer with the page itself.
+    if (!response.ok || response.headers.get('content-type')?.includes('html')) return undefined
+    const { source, network } = unpackNetwork(new Uint8Array(await response.arrayBuffer())), today = serviceDay(Date.now() / 1000).date
+    // Timetables that are over would only mislead.
+    if (!Object.values(network.timetable.services).some(({ endDate, exceptions }) => endDate >= today || Object.keys(exceptions).some((date) => date >= today))) return undefined
+    return { source, network: complete(network) }
+  } catch {
+    return undefined
+  }
+}
+
+/** Which lines serve each stop comes from the trips, whatever the network was read from. */
+function complete(network: Omit<StaticNetwork, 'stationStops'>): StaticNetwork {
+  const served = new Map<string, Set<string>>(), seen = new Set<string>()
+  for (const { id, routeId } of Object.values(network.tripsById)) {
+    const stops = network.tripStopsByTripId[id]
+    if (!routeId || !stops) continue
+    const key = `${routeId}|${stops.length}|${stops.map(({ stopId }) => stopId).join()}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const { stopId } of stops) for (const at of [stopId, network.stopsById[stopId]?.parentStation]) if (at) { const lines = served.get(at) ?? new Set(); lines.add(routeId); served.set(at, lines) }
+  }
+  attachStopRouteMetadata(network.stops, served, network.routesById)
+  return { ...network, stationStops: network.stops.filter((stop) => stop.locationType === '1') }
+}
+
+export function readNetwork(archive: Uint8Array): StaticNetwork {
   const files = unzipSync(archive, {
     filter: (file) => REQUIRED_FILES.has(file.name) || OPTIONAL_FILES.has(file.name),
   })
@@ -133,12 +186,13 @@ function parseStops(csv: string): Stop[] {
 
 function parseRoutes(csv: string): Route[] {
   return parseCsv(csv)
-    .map((row) => ({
+    .map((row) => ({ row, color: normalizeColor(row.route_color, '#dc2626') }))
+    .map(({ row, color }) => ({
       id: row.route_id?.trim() ?? '',
       shortName: row.route_short_name?.trim() || row.route_id?.trim() || 'Ligne',
       longName: row.route_long_name?.trim() || 'Destination non renseignée',
-      color: normalizeColor(row.route_color, '#dc2626'),
-      textColor: normalizeColor(row.route_text_color, '#ffffff'),
+      color,
+      textColor: readable(color, normalizeColor(row.route_text_color, '#ffffff')),
       type: getRouteType(row.route_type),
       sortOrder: Number(row.route_sort_order ?? Number.MAX_SAFE_INTEGER),
     }))

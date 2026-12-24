@@ -3,6 +3,7 @@ import type { LatLng, RealtimeSnapshot, StaticNetwork, TripStop, Vehicle } from 
 const FLEET_GRACE_MS = 60_000
 /** The feed drops a running vehicle for one or two packets now and then: only the age of its last fix tells it is lost. */
 const SIGNAL_LOST_MS = 45_000
+const WAITING_KMH = 3
 type FleetState = { entries: Map<string, { vehicle: Vehicle; seenAt: number }>; vehicles: Vehicle[]; feedTimestamp?: number }
 
 export function reconcileFleet(previous: FleetState | undefined, snapshot: RealtimeSnapshot, feedFailed = false): FleetState {
@@ -19,7 +20,7 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
     if (!newer && !newPoint && old) {
       entries.set(vehicle.id, { ...old, vehicle: { ...old.vehicle, route: vehicle.route ?? old.vehicle.route,
         stopName: vehicle.stopName ?? old.vehicle.stopName, destination: vehicle.destination ?? old.vehicle.destination,
-        upcomingStops: vehicle.upcomingStops ?? old.vehicle.upcomingStops } })
+        upcomingStops: vehicle.upcomingStops ?? old.vehicle.upcomingStops, atTerminus: vehicle.atTerminus || old.vehicle.atTerminus } })
       continue
     }
     entries.set(vehicle.id, { vehicle, seenAt: snapshot.fetchedAt })
@@ -28,8 +29,9 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   for (const [id, entry] of entries) {
     if (snapshot.fetchedAt - entry.seenAt >= FLEET_GRACE_MS) { entries.delete(id); continue }
     const lastFix = entry.vehicle.timestamp === undefined ? entry.seenAt : Math.min(entry.seenAt, entry.vehicle.timestamp * 1000)
-    const signalLost = snapshot.fetchedAt - lastFix > SIGNAL_LOST_MS
-    const vehicle = { ...entry.vehicle, signalLost, dwelling: isDwellingAtStop({ ...entry.vehicle, signalLost }, snapshot.fetchedAt) }
+    // Vehicles say nothing while they wait at the end of the line: that is a break, not a lost signal.
+    const silent = snapshot.fetchedAt - lastFix > SIGNAL_LOST_MS, waiting = silent && Boolean(entry.vehicle.atTerminus) && (entry.vehicle.speed ?? 0) <= WAITING_KMH, signalLost = silent && !waiting
+    const vehicle = { ...entry.vehicle, signalLost, waiting, dwelling: isDwellingAtStop({ ...entry.vehicle, signalLost }, snapshot.fetchedAt) }
     entries.set(id, { ...entry, vehicle })
     vehicles.push(vehicle)
   }
@@ -299,6 +301,23 @@ export function vehicleJourney(vehicle: Pick<Vehicle, 'tripId' | 'stopId' | 'sto
   const firstUpcoming = index + (vehicle.stopStatus === 'stopped' ? 1 : 0)
   const upcoming = index < 0 ? undefined : stops.slice(firstUpcoming)
   return { ...(destination ? { destination } : {}), ...(upcoming ? { upcoming } : {}) }
+}
+
+const TERMINUS_M = 250
+const terminals = new WeakMap<object, LatLng[]>()
+/** Whether a place is at either end of the trip, or of any trip when it is unknown. */
+export function isAtTerminus({ lat, lng, tripId }: LatLng & Pick<Vehicle, 'tripId'>, network?: Pick<StaticNetwork, 'tripStopsByTripId' | 'stopsById'>) {
+  if (!network) return false
+  const stops = tripId ? network.tripStopsByTripId[tripId] : undefined
+  const near = (stop?: LatLng, reach = TERMINUS_M) => Boolean(stop) && Math.hypot(stop!.lat - lat, (stop!.lng - lng) * Math.cos(lat * Math.PI / 180)) * 111_320 < reach
+  if (stops?.length) return near(network.stopsById[stops[0].stopId]) || near(network.stopsById[stops[stops.length - 1].stopId])
+  let ends = terminals.get(network.tripStopsByTripId)
+  if (!ends) {
+    const ids = new Set(Object.values(network.tripStopsByTripId).flatMap((list) => list.length ? [list[0].stopId, list[list.length - 1].stopId] : []))
+    ends = [...ids].flatMap((id) => network.stopsById[id] ?? [])
+    terminals.set(network.tripStopsByTripId, ends)
+  }
+  return ends.some((stop) => near(stop, TERMINUS_M / 2))
 }
 
 export function getVehicleEmoji(vehicle: Pick<Vehicle, 'route' | 'routeId'>) {

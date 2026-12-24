@@ -12,9 +12,10 @@ import type { FleetFilter } from './components/VehicleList'
 import { useLiveTrips } from './hooks/useLiveTrips'
 import { useNow } from './hooks/useNow'
 import { useRealtimeVehicles } from './hooks/useRealtimeVehicles'
+import { useShownFleet } from './hooks/useShownFleet'
 import { useStaticNetwork } from './hooks/useStaticNetwork'
 import { useStoredPreference } from './hooks/useStoredPreference'
-import { vehicleDelay } from './utils/punctuality'
+import { nextDeparture, vehicleDelay } from './utils/punctuality'
 import { formatTime } from './utils/time'
 
 const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
@@ -31,6 +32,7 @@ function App() {
   const networkState = useStaticNetwork()
   const network = networkState.data
   const realtimeState = useRealtimeVehicles(network)
+  const { playback, shown } = useShownFleet(realtimeState.vehicles, network)
   const live = useLiveTrips()
   const now = useNow()
   const [savedRoute, setSelectedRouteId] = useStoredPreference('line', null, isRoute)
@@ -49,10 +51,12 @@ function App() {
   const selection = opened.at(-1)
   const selectedVehicleId = selection?.kind === 'vehicle' ? selection.id : null
   const selectedStopId = selection?.kind === 'stop' ? selection.id : null
-  const selectedVehicle = selectedVehicleId ? realtimeState.vehicles.find(({ id }) => id === selectedVehicleId) : undefined
+  // Sheets and list speak of the moment the map shows, half a minute behind the feed.
+  const selectedVehicle = selectedVehicleId ? shown.find(({ id }) => id === selectedVehicleId) : undefined
   const cab = Boolean(selectedVehicle && drivenId === selectedVehicleId && !useFallbackMap)
   const racing = selection?.kind === 'race'
   const late = vehicleDelay(network, selectedVehicle, live, now)
+  const departure = selectedVehicle?.waiting ? nextDeparture(network, selectedVehicle, live, now) : undefined
   const selectedStop = selectedStopId ? network?.stopsById[selectedStopId] : undefined
   const open = useCallback((next: Selection, over = false) => {
     setOpened((current) => over ? [...current.slice(-5), next] : [next])
@@ -73,20 +77,18 @@ function App() {
   // Moving vehicles speak for themselves: say something only when they cannot be trusted.
   const trouble = realtimeState.status === 'loading' ? 'Connexion…' : isLive ? undefined
     : `${realtimeState.error ? 'Signal interrompu' : 'Données non actualisées'}${lastTimestamp ? ` · ${formatTime(lastTimestamp)}` : ''}`
-  const vehicles = useMemo(() => selectedRouteId
-    ? realtimeState.vehicles.filter((vehicle) => vehicle.routeId === selectedRouteId)
-    : realtimeState.vehicles, [realtimeState.vehicles, selectedRouteId])
-  const mapVehicles = useMemo(() => fleetFilter === 'all' ? vehicles : vehicles.filter((vehicle) => vehicle.route?.type === fleetFilter), [vehicles, fleetFilter])
+  const listed = useMemo(() => selectedRouteId ? shown.filter((vehicle) => vehicle.routeId === selectedRouteId) : shown, [shown, selectedRouteId])
+  const mapVehicles = useMemo(() => realtimeState.vehicles.filter((vehicle) => (!selectedRouteId || vehicle.routeId === selectedRouteId) && (fleetFilter === 'all' || vehicle.route?.type === fleetFilter)), [realtimeState.vehicles, selectedRouteId, fleetFilter])
 
   const mapProps = {
-    network, vehicles: mapVehicles, allVehicles: realtimeState.vehicles, selectedVehicleId, selectedRouteId, selectedStopId,
+    playback, network, vehicles: mapVehicles, allVehicles: realtimeState.vehicles, selectedVehicleId, selectedRouteId, selectedStopId,
     showStops, showRoutes, loading: networkState.status === 'loading' || realtimeState.status === 'loading', networkError: networkState.error,
     onSelectVehicle: selectVehicle, onSelectStop: selectStop, onClear: clear, following, onPauseFollow: pauseFollow,
   }
   const pickLine = (routeId: string | null) => { setSelectedRouteId(routeId); setFleetFilter('all'); clear() }
 
   const head = selectedStop ? <StopHead stop={selectedStop} onClose={close} />
-    : selectedVehicleId ? <VehicleHead vehicle={selectedVehicle} late={late} brief={cab} onClose={close} />
+    : selectedVehicleId ? <VehicleHead vehicle={selectedVehicle} late={departure ? undefined : late} departure={departure} brief={cab} onClose={close} />
       : racing ? <RaceHead onClose={close} />
       : <LinePicker network={network} vehicles={realtimeState.vehicles} selected={selectedRouteId} onSelect={pickLine} />
 
@@ -106,12 +108,12 @@ function App() {
         floating={selectedVehicle && !following && !cab && (
           <button type="button" className="follow" onClick={() => setFollowing(true)}><LocateFixed size={17} aria-hidden="true" /> Reprendre le suivi</button>
         )}>
-        {selectedStop && network ? <StopSheet stop={selectedStop} network={network} vehicles={realtimeState.vehicles} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
+        {selectedStop && network ? <StopSheet stop={selectedStop} network={network} vehicles={shown} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
           : selectedVehicleId ? <VehicleSheet vehicle={selectedVehicle} network={network} live={live} now={now} onSelectStop={(id) => open({ kind: 'stop', id }, true)}
             onCab={useFallbackMap || cab ? undefined : () => setDrivenId(selectedVehicleId)} />
             : racing ? <RaceSheet network={network} vehicles={realtimeState.vehicles} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
-            : <VehicleList network={network} vehicles={vehicles} live={live} now={now} filter={fleetFilter} onFilter={setFleetFilter} onSelect={selectVehicle}
-              loading={realtimeState.status === 'loading'} error={realtimeState.error ?? networkState.error}>
+            : <VehicleList network={network} vehicles={listed} live={live} now={now} filter={fleetFilter} onFilter={setFleetFilter} onSelect={selectVehicle}
+              loading={realtimeState.status === 'loading' || realtimeState.vehicles.length > 0 && !shown.length} failed={Boolean(realtimeState.error)} error={realtimeState.error ?? networkState.error}>
               {!selectedRouteId && <RaceEntry onOpen={() => open({ kind: 'race', id: 'now' })} />}
             </VehicleList>}
       </Panel>

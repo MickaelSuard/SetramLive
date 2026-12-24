@@ -52,3 +52,16 @@ test('des relevés rejetés pendant une minute se rattrapent en roulant, sauf au
   assert.equal(motion.playbackExpired(bus, bus.timestamp + 50, later(60, .205)), false)
   assert.equal(motion.playbackExpired(bus, bus.timestamp + 170, later(180, .22)), true)
 })
+
+test('un véhicule muet attend au terminus ; ailleurs, ou s’il roulait, son signal est perdu', () => {
+  const after = (extra) => { const { waiting, signalLost } = update(update(undefined, [{ ...bus, ...extra }], 100), [], 150).vehicles[0]; return [Boolean(waiting), Boolean(signalLost)] }
+  assert.deepEqual(after({ speed: 0, atTerminus: true }), [true, false])
+  assert.deepEqual(after({ speed: 0 }), [false, true])
+  assert.deepEqual(after({ speed: 30, atTerminus: true }), [false, true])
+})
+
+test('le terminus est l’un des deux bouts de la course, pas un arrêt du milieu', () => {
+  const stopsById = { a: { lat: 48, lng: .1 }, b: { lat: 48, lng: .15 }, c: { lat: 48, lng: .2 } }, network = { stopsById, tripStopsByTripId: { x: ['a', 'b', 'c'].map((stopId) => ({ stopId })) } }
+  assert.deepEqual([.1, .15, .2].map((lng) => motion.isAtTerminus({ lat: 48, lng, tripId: 'x' }, network)), [true, false, true])
+  assert.equal(motion.isAtTerminus({ lat: 48, lng: .1, tripId: 'x' }), false)
+})

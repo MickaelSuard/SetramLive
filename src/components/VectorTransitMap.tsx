@@ -35,7 +35,7 @@ type Mode = '2D' | '3D'
 type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; cab: boolean; late?: number; onExitCab: () => void }
 
 export function VectorTransitMap(props: VectorProps) {
-  const { cab, network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
+  const { cab, playback, network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
@@ -54,7 +54,7 @@ export function VectorTransitMap(props: VectorProps) {
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
     ? [...vehicles, selectedVehicle] : vehicles, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(allVehicles, visibleVehicles, true, ready, network)
+  const animatedVehicles = useAnimatedVehicles(playback, visibleVehicles, true, ready, network)
   const followedVehicle = animatedVehicles.find(({ id }) => id === selectedVehicleId)
   const selectedStopPoint = useRef(selectedStop)
   const tramCount = visibleVehicles.filter((vehicle) => vehicle.route?.type === 'Tram').length

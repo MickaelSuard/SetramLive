@@ -140,18 +140,22 @@ const roads = read('routes').filter(({ geometry, properties: p }) => (Number(p.p
   const told = (key) => { const own = (side) => tags[`${key}:${side}`] ?? tags[`${key}:both`] ?? (tags[key] === 'both' ? 'yes' : tags[key] === side ? 'yes' : ['left', 'right'].includes(tags[key]) ? 'no' : tags[key]); return same ? [own('left'), own('right')] : [own('right'), own('left')] }
   const urban = Boolean(p.urbain), walks = told('sidewalk'), cycling = told('cycleway')
   const pavements = [left, right].map((free, k) => path || walk || !urban || /^(no|none)$/.test(walks[k] ?? '') ? 0 : Math.max(.8, Math.min(free < 9 ? 2.8 : 1.7, free - width / 2 + .3)))
-  return { points, path: path && !walk, walk, lanes, oneway, urban, width, pavements, cycles: cycling.map((v) => v === 'lane' && !walk && !path && width >= 6), cover: COVER[tags.surface] ?? 'asphalt', lit: tags.lit !== 'no',
+  return { id: p.cleabs, points, path: path && !walk, walk, lanes, oneway, urban, width, pavements, cycles: cycling.map((v) => v === 'lane' && !walk && !path && width >= 6), cover: COVER[tags.surface] ?? 'asphalt', lit: tags.lit !== 'no',
     lined: !path && !walk && tags.lane_markings !== 'no' && (importance <= 3 || importance === 4 && width >= 5.5) }
 })
 stats.walk = roads.filter((r) => r.walk).length; stats.lined = roads.filter((r) => r.lined).length; stats.setts = roads.filter((r) => r.cover !== 'asphalt').length
 for (const { points, path } of roads) if (!path) for (const end of [points[0], points.at(-1)]) degree.set(corner(end), (degree.get(corner(end)) ?? 0) + 1)
-for (const road of roads) {
+const levels = read('niveaux'), levelOf = new Map(levels.map(({ id, under }, k) => [under ? undefined : id, k]))
+for (const { id, ...road } of roads) {
   const { ground, bridges } = lifted(road.points), meets = (p) => !road.path && degree.get(corner(p)) > 2
   for (const part of ground) pieces(part).forEach((points, k, list) => home(inside(points)).roads.push({ ...road, points, starts: !k && meets(points[0]), ends: k === list.length - 1 && meets(points.at(-1)) }))
+  const level = levelOf.get(id)
+  // A bridge some lines run along is a street for them, and a slab for those passing below.
+  if (level !== undefined) for (const run of bridges) for (const points of pieces(run.filter((p, k) => p.own || !k || k === run.length - 1))) home(inside(points)).roads.push({ ...road, points, starts: false, ends: false, level })
   for (const points of bridges) for (let k = 0; k < points.length - 1; k += 40) {
     const part = points.slice(k, k + 41)
     if (!near(flat(part[0]), 200)) continue
-    home(inside(part)).decks.push({ points: part, width: road.width })
+    home(inside(part)).decks.push({ points: part, width: road.width, level })
     stats.decks = (stats.decks ?? 0) + 1
   }
   const flatten = road.points.map(flat)
@@ -315,6 +319,7 @@ for (const stop of read('stops')) {
   const { at, side, from, to } = best, middle = (from + to) / 2, long = Math.max(24, Math.min(60, to - from)), edge = rail([at.x + at.dx * middle, at.y + at.dy * middle], rails, known), n = [edge.dy * side, -edge.dx * side]
   platforms[stop.id] = [Number(((edge.y + n[1] * 1.42) / KY).toFixed(6)), Number(((edge.x + n[0] * 1.42) / KX).toFixed(6)), Number(Math.atan2(-n[0], -n[1]).toFixed(3)), Number(long.toFixed(1))]
 }
+writeFileSync(`${out}/niveaux.json`, JSON.stringify(levels.map(({ under, rail, even, half, points }) => [Number(under) | Number(rail) << 1 | Number(Boolean(even)) << 2, half, points.flatMap(([lat, lng, z]) => [Number(lat.toFixed(6)), Number(lng.toFixed(6)), Number(z.toFixed(2))])])))
 writeFileSync(`${out}/quais.json`, JSON.stringify(platforms))
 stats.platforms = Object.keys(platforms).length
 const sheltered = read('stops').filter((stop) => {

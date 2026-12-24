@@ -1,8 +1,8 @@
 import { memo } from 'react'
 import type { ReactNode } from 'react'
-import type { StaticNetwork, Vehicle } from '../types/transit'
+import type { Route, StaticNetwork, Vehicle } from '../types/transit'
 import type { LiveTrip } from '../utils/livePassages'
-import { minutesLate, punctuality } from '../utils/punctuality'
+import { minutesLate, nextDeparture, punctuality } from '../utils/punctuality'
 import { formatTime } from '../utils/time'
 import { tripStopTimes } from '../utils/timetable'
 import { RouteBadge } from './RouteBadge'
@@ -15,13 +15,15 @@ type VehicleListProps = {
   now: number
   filter: FleetFilter
   loading: boolean
+  /** The feed is down: nobody knows what is running. */
+  failed: boolean
   error?: string
   children?: ReactNode
   onFilter: (filter: FleetFilter) => void
   onSelect: (vehicleId: string) => void
 }
 
-export function VehicleList({ network, vehicles, live, now, filter, loading, error, children, onFilter, onSelect }: VehicleListProps) {
+export function VehicleList({ network, vehicles, live, now, filter, loading, failed, error, children, onFilter, onSelect }: VehicleListProps) {
   const count = (type: FleetFilter) => type === 'all' ? vehicles.length : vehicles.filter(({ route }) => route?.type === type).length
   const visible = vehicles.filter(({ route }) => filter === 'all' || route?.type === filter)
   return (
@@ -38,24 +40,25 @@ export function VehicleList({ network, vehicles, live, now, filter, loading, err
           const next = vehicle.upcomingStops?.[0]
           const index = next && vehicle.tripId ? network?.tripStopsByTripId[vehicle.tripId]?.indexOf(next) ?? -1 : -1
           const time = network && vehicle.tripId && index >= 0 ? tripStopTimes(network, vehicle.tripId, now, live.get(vehicle.tripId))[index] : undefined
-          return <VehicleRow key={vehicle.id} vehicle={vehicle} next={next?.name} time={time?.skipped || !time ? undefined : formatTime(time.dueAt)} late={minutesLate(time)} onSelect={onSelect} />
+          const departure = vehicle.waiting ? nextDeparture(network, vehicle, live, now) : undefined, due = departure ?? (time?.skipped ? undefined : time?.dueAt)
+          const detail = vehicle.signalLost ? 'Signal perdu' : vehicle.waiting ? departure ? 'Au terminus, départ à' : 'En attente au terminus' : vehicle.dwelling && vehicle.stopName ? `À quai · ${vehicle.stopName}` : next ? `Prochain : ${next.name}` : `Véhicule ${vehicle.label}`
+          return <VehicleRow key={vehicle.id} id={vehicle.id} route={vehicle.route} routeId={vehicle.routeId} title={vehicle.destination ?? (vehicle.route ? vehicle.route.longName : 'Sans ligne')} detail={detail}
+            time={due === undefined || vehicle.signalLost ? undefined : formatTime(due)} late={departure ? undefined : minutesLate(time)} onSelect={onSelect} />
         })}
       </ul>
-      {!visible.length && <p className="empty">{loading ? 'Recherche des véhicules…' : 'Aucun véhicule en circulation ici pour le moment.'}</p>}
+      {!visible.length && <p className="empty">{loading ? 'Recherche des véhicules…' : failed ? 'Positions indisponibles pour le moment. Les arrêts et leurs horaires restent consultables sur la carte.' : 'Aucun véhicule en circulation ici pour le moment.'}</p>}
     </>
   )
 }
 
-const VehicleRow = memo(function VehicleRow({ vehicle, next, time, late, onSelect }: { vehicle: Vehicle; next?: string; time?: string; late?: number; onSelect: (vehicleId: string) => void }) {
+type VehicleRowProps = { id: string; route?: Route; routeId?: string; title: string; detail: string; time?: string; late?: number; onSelect: (vehicleId: string) => void }
+const VehicleRow = memo(function VehicleRow({ id, route, routeId, title, detail, time, late, onSelect }: VehicleRowProps) {
   return (
     <li>
-      <button type="button" className="row" data-vehicle-kind={vehicle.route?.type === 'Tram' ? 'tram' : 'bus'} onClick={() => onSelect(vehicle.id)}>
-        <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? '–'} />
-        <span className="row-main">
-          <strong>{vehicle.destination ?? (vehicle.route ? vehicle.route.longName : 'Sans ligne')}</strong>
-          <small>{vehicle.signalLost ? 'Signal perdu' : vehicle.dwelling && vehicle.stopName ? `À quai · ${vehicle.stopName}` : next ? `Prochain : ${next}` : `Véhicule ${vehicle.label}`}</small>
-        </span>
-        {time && !vehicle.signalLost && <span className="row-time">{time}{late !== undefined && punctuality(late) !== 'onTime' && <small className="delay" data-state={punctuality(late)}>{late > 0 ? '+' : '−'}{Math.abs(late)} min</small>}</span>}
+      <button type="button" className="row" data-vehicle-kind={route?.type === 'Tram' ? 'tram' : 'bus'} onClick={() => onSelect(id)}>
+        <RouteBadge route={route} fallback={routeId ?? '–'} />
+        <span className="row-main"><strong>{title}</strong><small>{detail}</small></span>
+        {time && <span className="row-time">{time}{late !== undefined && punctuality(late) !== 'onTime' && <small className="delay" data-state={punctuality(late)}>{late > 0 ? '+' : '−'}{Math.abs(late)} min</small>}</span>}
       </button>
     </li>
   )

@@ -4,7 +4,7 @@ import { clockNow } from '../utils/clock'
 import { collectLiveTrips } from '../utils/livePassages'
 import type { PassageFeed } from '../utils/livePassages'
 import type { RealtimeSnapshot, StaticNetwork, Vehicle } from '../types/transit'
-import { vehicleJourney } from '../utils/vehicle'
+import { isAtTerminus, vehicleJourney } from '../utils/vehicle'
 import { realtimeRoute } from '../utils/realtimeRoute'
 
 type MaybeLong = number | string | { toString(): string } | null | undefined
@@ -138,6 +138,7 @@ function mapVehicle(entity: FeedMessageLike['entity'][number], network?: StaticN
     timestamp: Object.hasOwn(vehicle, 'timestamp') ? toNumber(vehicle.timestamp) : undefined,
     status: getStatusLabel(vehicle.currentStatus),
     route,
+    atTerminus: isAtTerminus({ lat, lng, tripId }, network),
   }
 }
 

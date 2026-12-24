@@ -9,11 +9,13 @@ import { BOARDING_DETAIL_ZOOM } from './boardingMarkup'
 import { followFraction } from '../utils/cameraFollow'
 import { stopsAtZoom } from '../utils/visibleStops'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
+import type { FleetPlayback } from '../utils/fleetPlayback'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
 import { StopMarker } from './StopMarker'
 
 export type TransitMapProps = {
+  playback: FleetPlayback
   network?: StaticNetwork
   vehicles: Vehicle[]
   allVehicles: Vehicle[]
@@ -39,6 +41,7 @@ type Viewport = {
 const STOP_DETAIL_ZOOM = 16
 
 export function TransitMap({
+  playback,
   network,
   vehicles,
   allVehicles,
@@ -65,7 +68,7 @@ export function TransitMap({
 
     return [...vehicles, selectedVehicle]
   }, [selectedVehicle, vehicles])
-  const animatedVehicles = useAnimatedVehicles(allVehicles, displayedVehicles, false, true, network)
+  const animatedVehicles = useAnimatedVehicles(playback, displayedVehicles, false, true, network)
   const displayedShapes = useMemo(() => {
     if (!network || !showRoutes) {
       return []

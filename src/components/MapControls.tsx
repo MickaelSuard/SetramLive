@@ -1,11 +1,11 @@
-import { LocateFixed, Minus, Plus } from 'lucide-react'
+import { Maximize, Minus, Plus } from 'lucide-react'
 
 type MapControlsProps = { onZoomIn: () => void; onZoomOut: () => void; onRecenter: () => void }
 
 export function MapControls({ onZoomIn, onZoomOut, onRecenter }: MapControlsProps) {
   return (
     <div className="map-controls">
-      <button type="button" className="map-button" aria-label="Voir tout le réseau" title="Voir tout le réseau" onClick={onRecenter}><LocateFixed size={20} aria-hidden="true" /></button>
+      <button type="button" className="map-button" aria-label="Voir tout le réseau" title="Voir tout le réseau" onClick={onRecenter}><Maximize size={20} aria-hidden="true" /></button>
       <button type="button" className="map-button map-zoom" aria-label="Zoomer" title="Zoomer" onClick={onZoomIn}><Plus size={20} aria-hidden="true" /></button>
       <button type="button" className="map-button map-zoom" aria-label="Dézoomer" title="Dézoomer" onClick={onZoomOut}><Minus size={20} aria-hidden="true" /></button>
     </div>

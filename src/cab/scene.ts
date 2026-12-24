@@ -9,7 +9,7 @@ import { cellMetres, closest, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift
 import type { Point, Street, Tree } from '../utils/streets'
 import { driverPose, vehicleKind, vehicleSolids } from '../utils/vehicleModels'
 import { EDITION } from '../workers/edition'
-import type { CabTile } from '../workers/cabWorker'
+import type { CabOrder, CabTile } from '../workers/cabWorker'
 import { aimed, axes, gaze, moved, multiply, perspective, pitched, placed, sunlight, undone } from './math'
 import type { Matrix } from './math'
 import { STUFF, STUFF_SIZE } from './materials'
@@ -50,6 +50,8 @@ export class CabScene {
   private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'fences' | 'paint' | 'trees' | 'panel' | 'depth', Program>
   private canvas: HTMLCanvasElement
   private network?: StaticNetwork
+  /** Where the way ahead was last told: it says which bridges are taken and which are passed below. */
+  private told?: { shapeId?: string; place: LatLng }
   private onReady: () => void
   private onSpeed: (speed: number) => void
   private tiles = new Map<string, Tile | 'coming' | 'none'>()
@@ -244,6 +246,13 @@ export class CabScene {
   }
   private stand(x: number, y: number, heading: number, front: number, back: number): Footing | undefined {
     const s = Math.sin(heading), c = Math.cos(heading), a = this.level(x + s * front, y + c * front), b = this.level(x - s * back, y - c * back), here = this.level(x, y)
+    for (const { corner, decks } of this.loaded) for (const { line, width } of decks) {
+      // On a bridge the ground does not know about, as others are when we pass below.
+      const [cx, cy] = this.around(corner), at = closest(line as unknown as Point[], [x - cx, y - cy])
+      if (at.off > width / 2 + 2 || Math.abs(at.dx * s + at.dy * c) < .9) continue
+      const k = Math.min(line.length - 2, line.findIndex((p, n) => n < line.length - 1 && (at.x - p[0]) * (at.x - line[n + 1][0]) + (at.y - p[1]) * (at.y - line[n + 1][1]) <= .01)), [p, q] = [line[Math.max(0, k)], line[Math.max(0, k) + 1]], share = Math.min(1, Math.hypot(at.x - p[0], at.y - p[1]) / (Math.hypot(q[0] - p[0], q[1] - p[1]) || 1)), z = p[2] + (q[2] - p[2]) * share
+      if (here === undefined || z > here) return { z, slope: Math.atan2(q[2] - p[2], Math.hypot(q[0] - p[0], q[1] - p[1]) || 1) * Math.sign((q[0] - p[0]) * s + (q[1] - p[1]) * c) }
+    }
     return a === undefined || b === undefined || here === undefined ? undefined : { z: here, slope: Math.atan2(a - b, front + back) }
   }
   /** Springs soften the breaks in the slope. */
@@ -271,7 +280,9 @@ export class CabScene {
   }
 
   private receive({ key, size, ground, walls, fences, masts, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
-    if (this.tiles.get(key) !== 'coming') { photo?.close(); return }
+    const old = this.tiles.get(key)
+    if (!old || old === 'none') { photo?.close(); return }
+    if (old !== 'coming') this.drop(old)
     const { FLOAT, BYTE, UNSIGNED_BYTE } = this.gl, [i, j] = key.split('_').map(Number)
     this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, masts, heights,
       fences: fences && this.upload(fences.data, fences.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]),
@@ -281,13 +292,25 @@ export class CabScene {
     this.settle()
   }
 
+  private drop(tile: Tile) {
+    this.free(tile.ground); this.free(tile.walls); this.free(tile.fences); this.free(tile.land)
+    if (tile.photo) this.gl.deleteTexture(tile.photo)
+  }
+
+  private tellWay({ tripId }: AnimatedVehicle, { lat, lng, bearing }: LatLng & { bearing: number }) {
+    const { network } = this, shapeId = tripId ? network?.tripShapeIds[tripId] : undefined, told = this.told
+    if (told && told.shapeId === shapeId && Math.hypot(lat - told.place.lat, (lng - told.place.lng) * .669) * 111_320 < 30) return
+    this.told = { shapeId, place: { lat, lng } }
+    this.worker.postMessage({ route: shapeId ? network?.shapes.find(({ id }) => id === shapeId)?.points : undefined, place: { lat, lng }, bearing, held: [...this.tiles].flatMap(([key, tile]) => tile === 'none' ? [] : [key.split('_').map(Number) as [number, number]]) } satisfies CabOrder)
+  }
+
   private fetchAround(place: LatLng) {
     const wanted = cellsAround(place, SIGHT)
-    for (const [i, j] of wanted) if (!this.tiles.has(`${i}_${j}`)) { this.tiles.set(`${i}_${j}`, 'coming'); this.worker.postMessage([i, j]) }
+    for (const [i, j] of wanted) if (!this.tiles.has(`${i}_${j}`)) { this.tiles.set(`${i}_${j}`, 'coming'); this.worker.postMessage({ cell: [i, j] } satisfies CabOrder) }
     if (!this.announced && cellsAround(place, 60).every(([i, j]) => { const tile = this.tiles.get(`${i}_${j}`); return tile && tile !== 'coming' })) { this.announced = true; this.onReady() }
     if (this.tiles.size <= 6) return
     const kept = new Set(cellsAround(place, KEEP).map(([i, j]) => `${i}_${j}`))
-    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') { this.free(tile.ground); this.free(tile.walls); this.free(tile.fences); this.free(tile.land); if (tile.photo) this.gl.deleteTexture(tile.photo) } this.tiles.delete(key) }
+    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') this.drop(tile); this.tiles.delete(key) }
     if (this.loaded.some(({ key }) => !kept.has(key))) this.settle()
   }
 
@@ -479,6 +502,7 @@ export class CabScene {
     const pose = driverPose(vehicle), bus = vehicleKind(vehicle) === 'bus'
     this.view = glide(this.view, pose, elapsed)
     const { view } = this, target = bus ? this.lane(view, view.bearing) : 0
+    this.tellWay(vehicle, view)
     this.fetchAround(view)
     this.shift = this.shift === undefined || !this.announced ? target : this.shift + (target - this.shift) * -Math.expm1(-elapsed / 900)
     this.steering += ((bus ? vehicle.steering ?? 0 : 0) - this.steering) * -Math.expm1(-elapsed / 300)

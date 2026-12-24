@@ -18,6 +18,14 @@ export function formatDelay(minutes: number) {
   return state === 'late' ? `${minutes} min de retard` : state === 'early' ? `${-minutes} min d’avance` : 'à l’heure'
 }
 
+/** When a vehicle waiting at its first stop leaves, if that is still to come. */
+export function nextDeparture(network: StaticNetwork | undefined, vehicle: Vehicle | undefined, live: ReadonlyMap<string, LiveTrip>, now: number) {
+  const next = vehicle?.upcomingStops?.[0]
+  if (!network || !vehicle?.tripId || !next || (network.tripStopsByTripId[vehicle.tripId]?.indexOf(next) ?? 2) > 1) return undefined
+  const first = tripStopTimes(network, vehicle.tripId, now, live.get(vehicle.tripId))[0]
+  return first && !first.skipped && first.dueAt > now ? first.dueAt : undefined
+}
+
 /** Delay announced at the vehicle's next stop. */
 export function vehicleDelay(network: StaticNetwork | undefined, vehicle: Vehicle | undefined, live: ReadonlyMap<string, LiveTrip>, now: number) {
   const next = vehicle?.upcomingStops?.[0]
