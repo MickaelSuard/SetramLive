@@ -111,3 +111,16 @@ test('après deux minutes sans nouvelles au terminus, le départ ne traîne pas 
   const drawn = play(fixes, 0, 300).filter(({ at }) => at > 190)
   for (const { at, m } of drawn) assert.ok(Math.abs(m - (20 + (at - 160) * 7)) < 30, `${at} s : ${m} m`)
 })
+
+test('le compteur donne la vitesse du véhicule à l’écran, même quand il vient de quitter l’arrêt', () => {
+  // Standing at the stop, then 100 m in 10 s: the fix it leaves from still says 0.
+  const fixes = [bus(0, 0, { speed: 0 }), bus(10, 0.5, { speed: 0 }), bus(20, 100, { speed: 40 }), bus(30, 200, { speed: 0 }), bus(40, 200.6, { speed: 0 })]
+  let timeline
+  for (const fix of fixes) timeline = receiveFix(timeline, fix, 1_000_000 + fix.timestamp - 1000, 's', shape)
+  const speeds = []
+  for (let ms = 0; ms < 41_000; ms += 50) { const before = drawnVehicle(timeline), from = timeline.playhead; advancePlayhead(timeline, 1_000_000 + ms, 50); const after = drawnVehicle(timeline), real = timeline.playhead > from ? Math.abs(metres(after) - metres(before)) / (timeline.playhead - from) * 3600 : 0; speeds.push([real, Math.max(before.speed, after.speed), Math.min(before.speed, after.speed)]) }
+  assert.ok(speeds.some(([real]) => real > 30))
+  // One of the two says how fast it went: the change falls between them when a fix is passed.
+  for (const [real, most, least] of speeds) { if (real > 5) assert.ok(Math.abs(most - real) < 1, `${real} ${most}`); if (real < 1) assert.equal(least, 0) }
+  assert.equal(speeds.at(-1)[1], 0)
+})

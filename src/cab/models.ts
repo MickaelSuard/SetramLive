@@ -169,11 +169,15 @@ export function lamp(paint: Paint) {
   paint.tube([0, 0, 6.5], [0, 1.5, 6.95], .035, .03, 0x5d666a, 6, .25)
   paint.block(-.13, .13, 1.25, 1.95, 6.9, 7.0, 0x4a5256, .3)
 }
-export function wirePole(paint: Paint) {
+/** A mast and an arm over each track it holds; `reaches` are metres to its right, or to its left below zero. */
+export function wirePole(paint: Paint, reaches: readonly number[]) {
   paint.tube([0, 0, 0], [0, 0, 7.1], .11, .08, 0x4f585c, 8, .25)
-  paint.tube([0, 0, 6.5], [-2.75, 0, 6.05], .028, .028, 0x4f585c, 5, .2)
-  paint.tube([0, 0, 5.75], [-2.75, 0, 6.0], .02, .02, 0x4f585c, 5, .2)
-  paint.tube([-2.6, 0, 5.75], [-2.6, 0, 6.05], .02, .02, 0x4f585c, 5)
+  for (const reach of reaches) {
+    const tip = reach + Math.sign(reach) * .15
+    paint.tube([0, 0, 6.5], [tip, 0, 6.05], .028, .028, 0x4f585c, 5, .2)
+    paint.tube([0, 0, 5.75], [tip, 0, 6.0], .02, .02, 0x4f585c, 5, .2)
+    paint.tube([reach, 0, 5.75], [reach, 0, 6.05], .02, .02, 0x4f585c, 5)
+  }
 }
 
 export function vehicleMesh(solids: ReturnType<typeof vehicleSolids>): Mesh {

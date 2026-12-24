@@ -122,6 +122,14 @@ export function advancePlayhead(timeline: Timeline, target: number, elapsed: num
   while (timeline.fixes.length > 2 && timeline.fixes[1].time <= timeline.playhead) timeline.fixes.shift()
 }
 
+/** Km/h of the movement on screen. The speed reported with a fix is the one before it leaves: 0 all the way out of a stop. */
+function speedAt(at: (share: number) => LatLng, progress: number, seconds: number) {
+  const second = 1 / Math.max(1, seconds), from = Math.max(0, Math.min(1 - second, progress - second / 2)), to = Math.min(1, from + second)
+  const speed = metresBetween(at(from), at(to)) / (to - from) / seconds * 3.6
+  // A parked vehicle still wanders by a metre or two from one fix to the next.
+  return speed < 2 ? 0 : speed
+}
+
 /** What to draw at the playhead: the position, and the vehicle's state at that moment. */
 export function drawnVehicle({ fixes, playhead, vehicle }: Timeline): Vehicle & VehiclePosition {
   let index = fixes.length - 1
@@ -129,12 +137,13 @@ export function drawnVehicle({ fixes, playhead, vehicle }: Timeline): Vehicle & 
   const from = fixes[index], to = fixes[index + 1]
   const progress = to ? Math.max(0, (playhead - from.time) / (to.time - from.time)) : 0
   // Fixes can hold whole vehicles: keep the position only.
-  const { lat, lng, bearing, alongRoute }: VehiclePosition = !to || to.jump ? { ...(from.path?.(1) ?? from.position) }
-    : to.path?.(progress) ?? interpolateVehicle(from.position, to.position, progress)
+  const at = (share: number): VehiclePosition => !to || to.jump ? { ...(from.path?.(1) ?? from.position) }
+    : to.path?.(share) ?? interpolateVehicle(from.position, to.position, share)
+  const { lat, lng, bearing, alongRoute } = at(progress)
   const moved = metresBetween({ lat, lng }, from.position)
   // Line and destination of the trip under way at that moment, once known.
   const shown = from.vehicle.route && from.vehicle.tripId !== vehicle.tripId ? from.vehicle : vehicle
   // The next stop at that moment, not the one half a minute later.
   const upcomingStops = shown === vehicle && from.vehicle.tripId === vehicle.tripId ? from.vehicle.upcomingStops ?? vehicle.upcomingStops : shown.upcomingStops
-  return { ...shown, upcomingStops, signalLost: vehicle.signalLost, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: from.vehicle.speed, lat, lng, bearing, alongRoute }
+  return { ...shown, upcomingStops, signalLost: vehicle.signalLost, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: to && !to.jump ? speedAt(at, progress, (to.time - from.time) / 1000) : 0, lat, lng, bearing, alongRoute }
 }

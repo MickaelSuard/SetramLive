@@ -20,6 +20,7 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
   const [status, setStatus] = useState<'loading' | 'ready' | 'broken'>('loading')
   const [turned, setTurned] = useState(false)
   const [touched, setTouched] = useState(false)
+  const [speed, setSpeed] = useState(0)
   const vehicle = vehicles.find((one) => one.id === id)
 
   useEffect(() => {
@@ -31,7 +32,7 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
     surface.addEventListener('webglcontextlost', () => { if (scene.current) setStatus('broken') })
     head.current = AHEAD
     try {
-      scene.current = new CabScene(surface, network, () => setStatus('ready'))
+      scene.current = new CabScene(surface, () => setStatus('ready'), setSpeed)
     } catch (error) {
       console.warn('Vue conducteur indisponible', error)
       queueMicrotask(() => setStatus('broken'))
@@ -42,8 +43,8 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
       old?.destroy()
       surface.remove()
     }
-  }, [id, network])
-  useEffect(() => { scene.current?.update({ vehicles, id, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network])
+  }, [id])
+  useEffect(() => { scene.current?.update({ vehicles, id, network, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network])
   useEffect(() => {
     const leave = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') onExit() }
     document.addEventListener('keydown', leave)
@@ -82,7 +83,7 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
         {vehicle && <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? '–'} />}
         <span className="cab-stop"><small>{vehicle?.dwelling ? 'À quai' : next ? 'Prochain arrêt' : 'Direction'}</small>
           <strong>{(vehicle?.dwelling ? vehicle.stopName : undefined) ?? next ?? vehicle?.destination ?? 'Destination inconnue'}</strong></span>
-        <span className="cab-speed"><strong>{vehicle?.dwelling ? 0 : Math.round(vehicle?.speed ?? 0)}</strong><small>km/h</small></span>
+        <span className="cab-speed"><strong>{speed}</strong><small>km/h</small></span>
         <button type="button" className="icon-button" aria-label="Quitter la vue conducteur" onClick={onExit}><X size={22} aria-hidden="true" /></button>
       </div>
       {turned && status === 'ready' && <button type="button" className="cab-ahead" onClick={() => face(AHEAD)}><RotateCcw size={17} aria-hidden="true" /> Regarder devant</button>}

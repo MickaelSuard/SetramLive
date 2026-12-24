@@ -5,17 +5,19 @@ import type { Block } from '../utils/buildings'
 import { AHEAD, cabAngle, glide } from '../utils/cabCamera'
 import type { CabView, Look } from '../utils/cabCamera'
 import { heightAt, LAND_STRIDE, landIndex } from '../utils/relief'
-import { cellMetres, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth } from '../utils/streets'
+import { cellMetres, closest, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth } from '../utils/streets'
 import type { Point, Street, Tree } from '../utils/streets'
 import { driverPose, vehicleKind, vehicleSolids } from '../utils/vehicleModels'
+import { EDITION } from '../workers/edition'
 import type { CabTile } from '../workers/cabWorker'
 import { aimed, axes, gaze, moved, multiply, perspective, pitched, placed, sunlight, undone } from './math'
 import type { Matrix } from './math'
+import { STUFF, STUFF_SIZE } from './materials'
 import { busCab, busStop, deck, lamp, Paint, PAINT_STRIDE, platform, tramCab, trees, vehicleMesh, wirePole } from './models'
 import type { Cab, Mesh, Spot } from './models'
 import { servicePicture, speedPicture, stopPicture } from './pictures'
 import type { Dash } from './pictures'
-import { BUILDING_SHADER, DEPTH_SHADER, GROUND_SHADER, LAND_SHADER, PAINT_SHADER, PANEL_SHADER, SKY, TREE_SHADER } from './shaders'
+import { BUILDING_SHADER, DEPTH_SHADER, FENCE_SHADER, GROUND_SHADER, LAND_SHADER, PAINT_SHADER, PANEL_SHADER, SKY, TREE_SHADER } from './shaders'
 
 /** Metres. What the haze leaves visible, what is kept loaded, and where trees, poles and stops are drawn. */
 const SIGHT = 480
@@ -23,21 +25,21 @@ const KEEP = 1_300
 const DETAIL = 230
 /** Beyond this, a tree is a few leaves on a stick. */
 const CLOSE = 45
-/** In a wood, the nearest trees hide the others. */
-const MOST_TREES = 700
+/** What a slow phone gives up, step by step: far trees first, then some sharpness, but never a blurred picture. */
+const EASE = [{ sharp: 2, trees: 700 }, { sharp: 2, trees: 380 }, { sharp: 1.65, trees: 380 }, { sharp: 1.65, trees: 200 }, { sharp: 1.35, trees: 200 }]
 /** The street furniture and the shadows are prepared again after this much travel. */
 const REFRESH = 22
 const SHADOW = { size: 2_048, half: 120, depth: 240 }
 
 type Part = { array: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
 type Track = { line: Point[] }
-type Tile = { key: string; corner: LatLng; size: Point; land?: Part; heights?: Float32Array; photo?: WebGLTexture; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; streets: Street[]; tracks: Track[]; trees: Tree[]; decks: CabTile['decks']; at: (place: LatLng) => Point }
+type Tile = { key: string; corner: LatLng; size: Point; land?: Part; heights?: Float32Array; photo?: WebGLTexture; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; fences?: Part; masts: Point[]; streets: Street[]; tracks: Track[]; trees: Tree[]; decks: CabTile['decks']; at: (place: LatLng) => Point }
 type Program = { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null }
 /** Height under a vehicle, and how much it climbs, in radians. */
 type Footing = { z: number; slope: number }
 type Label = { texture: WebGLTexture; spot: Spot; chosen: boolean }
 type Neighbour = { vehicle: AnimatedVehicle; view?: CabView; shift: number; footing: Footing }
-export type CabState = { vehicles: readonly AnimatedVehicle[]; id: string; late?: number; time: string }
+export type CabState = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; time: string }
 
 const ATTRIBUTES = ['a_pos', 'a_normal', 'a_colour', 'a_uv', 'a_params', 'a_kind', 'a_tree', 'a_crown']
 const RADIAN = Math.PI / 180
@@ -45,10 +47,11 @@ const RADIAN = Math.PI / 180
 /** The street as the driver sees it, and the cab around. Draws only when something has changed. */
 export class CabScene {
   private gl: WebGL2RenderingContext
-  private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'paint' | 'trees' | 'panel' | 'depth', Program>
+  private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'fences' | 'paint' | 'trees' | 'panel' | 'depth', Program>
   private canvas: HTMLCanvasElement
   private network?: StaticNetwork
   private onReady: () => void
+  private onSpeed: (speed: number) => void
   private tiles = new Map<string, Tile | 'coming' | 'none'>()
   private loaded: Tile[] = []
   private squares = landIndex()
@@ -73,6 +76,11 @@ export class CabScene {
   private sheltered = new Set<string>()
   private cab?: { kind: 'bus' | 'tram'; model: Cab; body: Part; wheel?: Part; screens: WebGLTexture[] }
   private dash = ''
+  /** What the dial shows: the speed of the picture itself, with the weight of a needle. */
+  private needle = 0
+  private shown = -1
+  private stuff: WebGLTexture
+  private platforms: Record<string, [lat: number, lng: number, towards: number, long: number]> = {}
   private steering = 0
   private props?: Part
   /** Overhead wires come last in the props: too thin for a clean shadow. */
@@ -84,17 +92,17 @@ export class CabScene {
   private neighbours = new Map<string, Neighbour>()
   private shadow: { frame: WebGLFramebuffer; texture: WebGLTexture; sun: Matrix }
   private bare: WebGLVertexArrayObject
-  private sharpness = Math.min(window.devicePixelRatio || 1, 2)
+  private ease = 0
   private pace = { frames: 0, spent: 0 }
 
   /** Throws when the device cannot draw it. */
-  constructor(canvas: HTMLCanvasElement, network: StaticNetwork | undefined, onReady: () => void) {
+  constructor(canvas: HTMLCanvasElement, onReady: () => void, onSpeed: (speed: number) => void = () => undefined) {
     const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' })
     if (!gl) throw new Error('WebGL 2 absent')
     this.gl = gl
     this.canvas = canvas
-    this.network = network
     this.onReady = onReady
+    this.onSpeed = onSpeed
     const compile = ({ vertex, fragment }: { vertex: string; fragment: string }): Program => {
       const program = gl.createProgram()
       for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
@@ -109,7 +117,7 @@ export class CabScene {
       const places = new Map<string, WebGLUniformLocation | null>()
       return { program, at: (name) => { if (!places.has(name)) places.set(name, gl.getUniformLocation(program, name)); return places.get(name)! } }
     }
-    this.programs = { sky: compile(SKY), land: compile(LAND_SHADER), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), depth: compile(DEPTH_SHADER) }
+    this.programs = { sky: compile(SKY), land: compile(LAND_SHADER), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), fences: compile(FENCE_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), depth: compile(DEPTH_SHADER) }
     this.bare = gl.createVertexArray()
     this.mesh = gl.createBuffer()
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.mesh)
@@ -137,13 +145,42 @@ export class CabScene {
       gl.bindVertexArray(null)
       return { ...part, instances, trees: 0, index }
     })
-    fetch('/rues/abris.json', { signal: this.stop.signal }).then((response) => response.json()).then((ids: string[]) => { this.sheltered = new Set(ids); this.stale = true }).catch(() => undefined)
+    const { signal } = this.stop, read = <T>(name: string, use: (data: T) => void) => fetch(`/rues/${name}.json?v=${EDITION}`, { signal }).then((response) => response.json()).then((data: T) => { use(data); this.stale = true }).catch(() => undefined)
+    read<string[]>('abris', (ids) => { this.sheltered = new Set(ids) })
+    read<typeof this.platforms>('quais', (list) => { this.platforms = list })
+    // Until the materials are there, every surface keeps its plain colour.
+    this.stuff = gl.createTexture()
+    gl.activeTexture(gl.TEXTURE3)
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.stuff)
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 1, 1, STUFF.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(STUFF.length * 4).fill(128))
+    void this.dress(signal)
     this.worker.onmessage = ({ data }: MessageEvent<CabTile>) => this.receive(data)
     this.blank = gl.createTexture()
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.blank)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))
     this.raf = requestAnimationFrame(this.tick)
+  }
+
+  private async dress(signal: AbortSignal) {
+    try {
+      const sheet = await fetch(`/matieres.webp?v=${EDITION}`, { signal }).then((response) => response.blob()).then((blob) => createImageBitmap(blob))
+      const squares = await Promise.all(STUFF.map((_, k) => createImageBitmap(sheet, 0, k * STUFF_SIZE, STUFF_SIZE, STUFF_SIZE)))
+      sheet.close()
+      if (signal.aborted) return
+      const gl = this.gl, texture = gl.createTexture(), sharp = gl.getExtension('EXT_texture_filter_anisotropic')
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture)
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(STUFF_SIZE) + 1, gl.RGBA8, STUFF_SIZE, STUFF_SIZE, STUFF.length)
+      squares.forEach((square, k) => { gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, k, STUFF_SIZE, STUFF_SIZE, 1, gl.RGBA, gl.UNSIGNED_BYTE, square); square.close() })
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY)
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      // The road is seen at a low angle: without this, its grain melts a few metres ahead.
+      if (sharp) gl.texParameterf(gl.TEXTURE_2D_ARRAY, sharp.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(8, gl.getParameter(sharp.MAX_TEXTURE_MAX_ANISOTROPY_EXT)))
+      gl.deleteTexture(this.stuff)
+      this.stuff = texture
+      this.version++
+    } catch { /* The street stays plain. */ }
   }
 
   destroy() {
@@ -158,6 +195,13 @@ export class CabScene {
     const next = ({ vehicles, id }: CabState) => vehicles.find((vehicle) => vehicle.id === id)?.upcomingStops?.[0]?.stopId
     // Another stop comes next: its sign changes colour.
     if (!this.state || next(state) !== this.next) { this.next = next(state); this.stale = true }
+    // Timetables often arrive after boarding: only the stops and their signs change, not the whole cab.
+    if (state.network !== this.network) {
+      this.network = state.network
+      for (const old of this.names.values()) this.gl.deleteTexture(old)
+      this.names.clear()
+      this.stale = true
+    }
     this.state = state
     this.version++
   }
@@ -225,10 +269,12 @@ export class CabScene {
     return part
   }
 
-  private receive({ key, size, ground, walls, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
+  private receive({ key, size, ground, walls, fences, masts, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
     if (this.tiles.get(key) !== 'coming') { photo?.close(); return }
     const { FLOAT, BYTE, UNSIGNED_BYTE } = this.gl, [i, j] = key.split('_').map(Number)
-    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, heights, land: land && this.laid(land), photo: photo && this.aerial(photo),
+    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, masts, heights,
+      fences: fences && this.upload(fences.data, fences.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]),
+      land: land && this.laid(land), photo: photo && this.aerial(photo),
       ground: ground && { ...this.upload(ground.data, ground.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]), ranges: ground.ranges },
       walls: walls && { ...this.upload(walls.data, walls.count, STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [1, 4, BYTE, true, 20], [2, 4, UNSIGNED_BYTE, true, 24], [4, 4, UNSIGNED_BYTE, false, 28]]), blocks: walls.blocks } })
     this.settle()
@@ -240,7 +286,7 @@ export class CabScene {
     if (!this.announced && cellsAround(place, 60).every(([i, j]) => { const tile = this.tiles.get(`${i}_${j}`); return tile && tile !== 'coming' })) { this.announced = true; this.onReady() }
     if (this.tiles.size <= 6) return
     const kept = new Set(cellsAround(place, KEEP).map(([i, j]) => `${i}_${j}`))
-    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') { this.free(tile.ground); this.free(tile.walls); this.free(tile.land); if (tile.photo) this.gl.deleteTexture(tile.photo) } this.tiles.delete(key) }
+    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') { this.free(tile.ground); this.free(tile.walls); this.free(tile.fences); this.free(tile.land); if (tile.photo) this.gl.deleteTexture(tile.photo) } this.tiles.delete(key) }
     if (this.loaded.some(({ key }) => !kept.has(key))) this.settle()
   }
 
@@ -278,10 +324,12 @@ export class CabScene {
       const p = this.around(stop)
       if (Math.hypot(...p) > DETAIL) continue
       const chosen = stop.id === this.next, tram = stop.transportTypes.includes('Tram')
-      const { x, y, towards } = (tram ? platformBerth(lines, p) : kerbBerth(near, p, heading)) ?? { x: p[0], y: p[1], towards: heading - Math.PI / 2 }
+      const known = this.platforms[stop.id], place = known && this.around({ lat: known[0], lng: known[1] })
+      const { x, y, towards } = (known ? { x: place[0], y: place[1], towards: known[2] } : tram ? platformBerth(lines, p) : kerbBerth(near, p, heading)) ?? { x: p[0], y: p[1], towards: heading - Math.PI / 2 }
       const ground = level(x, y), run = tram ? 15 : 2, lean = (level(x + Math.cos(towards) * run, y - Math.sin(towards) * run) - level(x - Math.cos(towards) * run, y + Math.sin(towards) * run)) / run / 2
       paint.from(x, y, ground, towards, lean)
-      if (tram) {
+      if (known) platform(paint, -known[3] / 2, known[3] / 2, chosen)
+      else if (tram) {
         // A platform stops where a street crosses.
         const reach = [-1, 1].map((side) => {
           let long = 6
@@ -291,7 +339,7 @@ export class CabScene {
         platform(paint, reach[0], reach[1], chosen)
       }
       else busStop(paint, this.sheltered.has(stop.id), chosen)
-      taken.push({ x: x - Math.sin(towards) * 1.5, y: y - Math.cos(towards) * 1.5, dx: Math.cos(towards), dy: -Math.sin(towards), long: tram ? 18 : 4, deep: tram ? 3.4 : 3 })
+      taken.push({ x: x - Math.sin(towards) * 1.5, y: y - Math.cos(towards) * 1.5, dx: Math.cos(towards), dy: -Math.sin(towards), long: known ? known[3] / 2 + 1 : tram ? 18 : 4, deep: tram ? 3.4 : 3 })
       this.labels.push({ texture: this.nameOf(stop, chosen), spot: [x - Math.sin(towards) * (tram ? 1.9 : 0), y - Math.cos(towards) * (tram ? 1.9 : 0), ground + (tram ? 3.5 : 3.05)], chosen })
     }
     const free = (x: number, y: number) => taken.every((t) => Math.abs((x - t.x) * t.dx + (y - t.y) * t.dy) > t.long || Math.abs((x - t.x) * t.dy - (y - t.y) * t.dx) > t.deep)
@@ -301,7 +349,7 @@ export class CabScene {
       const [x, y] = this.around(tree), far = Math.hypot(x, y)
       if (far < (tree.kind === 'bush' ? DETAIL * .5 : DETAIL) && free(x, y)) grown.push({ x, y, far, tree })
     }
-    if (grown.length > MOST_TREES) { grown.sort((a, b) => a.far - a.tree.height * 4 - b.far + b.tree.height * 4); grown.length = MOST_TREES }
+    if (grown.length > EASE[this.ease].trees) { grown.sort((a, b) => a.far - a.tree.height * 4 - b.far + b.tree.height * 4); grown.length = EASE[this.ease].trees }
     // Only the first few deserve all their leaves.
     const close = Math.min(CLOSE, grown.map(({ far }) => far).sort((a, b) => a - b)[30] ?? CLOSE)
     // The model crowns are a third as wide as the tree is tall; real ones are what was measured.
@@ -312,15 +360,16 @@ export class CabScene {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lists[forest.index]), gl.DYNAMIC_DRAW)
     })
 
-    for (const { line, width, urban, path } of near) {
-      if (!urban || path || width < 5) continue
+    // No lamp in a pedestrian street, on the rails, or where there is no pavement to stand on.
+    for (const { line, width, urban, path, walk, lit, pavements } of near) {
+      if (!urban || path || walk || !lit || width < 5) continue
       let along = 0, next = 14, side = 1
       for (let k = 1; k < line.length; k++) {
         const [a, b] = [line[k - 1], line[k]], length = Math.hypot(b[0] - a[0], b[1] - a[1])
         for (; next < along + length; next += 27, side = -side) {
           const t = (next - along) / length, dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length, out = (width / 2 + .7) * side
           const p: Point = [a[0] + (b[0] - a[0]) * t + dy * out, a[1] + (b[1] - a[1]) * t - dx * out]
-          if (Math.hypot(...p) > DETAIL * .8 || !free(p[0], p[1]) || (nearestStreet(near.filter((street) => street.line !== line), p, 9)?.off ?? 9) < 6) continue
+          if (Math.hypot(...p) > DETAIL * .8 || !pavements[side > 0 ? 1 : 0] || !free(p[0], p[1]) || lines.some((track) => closest(track, p).off < 2.6) || (nearestStreet(near.filter((street) => street.line !== line), p, 9)?.off ?? 9) < 6) continue
           lamp(paint.from(p[0], p[1], level(...p), Math.atan2(-dy * side, dx * side)))
         }
         along += length
@@ -331,21 +380,25 @@ export class CabScene {
       if (here.some((p) => Math.hypot(p[0], p[1]) < DETAIL * 1.4)) deck(paint.from(), here, width)
     }
     const wires: Array<[Spot, Spot]> = []
+    // Masts stand where they really are; elsewhere the wires hang from the houses.
+    for (const tile of tiles) {
+      const [cx, cy] = this.corner(tile)
+      for (const mast of tile.masts) {
+        const x = mast[0] + cx, y = mast[1] + cy
+        if (Math.hypot(x, y) > DETAIL || !free(x, y)) continue
+        const held = lines.map((track) => closest(track, [x, y])).filter(({ off }) => off < 6.5).sort((a, b) => a.off - b.off)
+        if (!held.length) continue
+        const angle = Math.atan2(held[0].dx, held[0].dy), reaches = held.map((at) => (at.x - x) * Math.cos(angle) - (at.y - y) * Math.sin(angle))
+        wirePole(paint.from(x, y, level(x, y), angle), [Math.max(...reaches.filter((reach) => reach > 0)), Math.min(...reaches.filter((reach) => reach < 0))].filter(Number.isFinite))
+      }
+    }
     for (const { line } of rails) {
-      let along = 0, next = 9
       for (let k = 1; k < line.length; k++) {
-        const [a, b] = [line[k - 1], line[k]], length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, angle = Math.atan2(b[0] - a[0], b[1] - a[1])
+        const [a, b] = [line[k - 1], line[k]]
         if (Math.min(Math.hypot(...a), Math.hypot(...b)) < DETAIL * .75) {
           const low = level(...a), high = level(...b)
           for (const up of [5.75, 6.35]) wires.push([[a[0], a[1], low + up], [b[0], b[1], high + up]])
-          for (; next < along + length; next += 38) {
-            const t = (next - along) / length, x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t
-            const px = x + Math.cos(angle) * 2.6, py = y - Math.sin(angle) * 2.6
-            if (free(px, py)) wirePole(paint.from(px, py, level(x, y), angle))
-          }
         }
-        along += length
-        next = Math.max(next, along - 38)
       }
     }
     this.casting = paint.count
@@ -408,10 +461,11 @@ export class CabScene {
       this.cab = { kind, model, body: this.painted(model.body), wheel: model.wheel && this.painted(model.wheel.mesh), screens: [] }
       this.dash = ''
     }
-    const { late, time } = this.state!, info: Dash = { speed: vehicle.dwelling ? 0 : Math.round(vehicle.speed ?? 0), next: vehicle.upcomingStops?.[0]?.name, destination: vehicle.destination, line: vehicle.route?.shortName, late, time, tram: kind === 'tram' }
+    const { late, time } = this.state!, info: Dash = { speed: Math.round(this.needle), next: vehicle.upcomingStops?.[0]?.name, destination: vehicle.destination, line: vehicle.route?.shortName, late, time, tram: kind === 'tram' }
     const key = JSON.stringify(info)
     if (key === this.dash) return
     this.dash = key
+    this.version++
     this.cab.screens = [speedPicture(info), servicePicture(info)].map((source, k) => this.picture(source, this.cab!.screens[k]))
   }
 
@@ -427,6 +481,10 @@ export class CabScene {
     this.fetchAround(view)
     this.shift = this.shift === undefined || !this.announced ? target : this.shift + (target - this.shift) * -Math.expm1(-elapsed / 900)
     this.steering += ((bus ? vehicle.steering ?? 0 : 0) - this.steering) * -Math.expm1(-elapsed / 300)
+    const speed = vehicle.speed ?? 0
+    this.needle += (speed - this.needle) * -Math.expm1(-elapsed / 600)
+    if (Math.abs(speed - this.needle) < .5) this.needle = speed
+    if (Math.round(this.needle) !== this.shown) this.onSpeed(this.shown = Math.round(this.needle))
     this.furnish(vehicle)
 
     const heading = view.bearing * RADIAN, { eye: seat } = this.cab!.model
@@ -455,13 +513,14 @@ export class CabScene {
     this.draw(eye, heading, slope, clientWidth, clientHeight)
   }
 
-  /** Slow phones get fewer pixels rather than a jerky ride. */
+  private get sharpness() { return Math.min(window.devicePixelRatio || 1, EASE[this.ease].sharp) }
+  /** Slow phones get a lighter street rather than a jerky ride. */
   private keepPace(elapsed: number) {
     if (elapsed <= 0 || elapsed > 1_000) return
     this.pace.frames++
     this.pace.spent += elapsed
     if (this.pace.frames < 60) return
-    if (this.pace.spent / this.pace.frames > 30 && this.sharpness > .8) this.sharpness = Math.max(.8, this.sharpness * .8)
+    if (this.pace.spent / this.pace.frames > 30 && this.ease < EASE.length - 1) { this.ease++; this.stale = true }
     this.pace = { frames: 0, spent: 0 }
   }
 
@@ -472,7 +531,7 @@ export class CabScene {
     // The driver leans with the vehicle: the head turns within the cab, and the cab follows the slope.
     const seat = pitched(0, 0, 0, heading, slope), head = multiply(gaze(this.head.yaw, this.head.pitch), undone(seat)), own = axes(this.head.yaw, this.head.pitch), [right, up, ahead] = [own.right, own.up, own.ahead].map((way) => aimed(seat, way))
     const outside = moved(multiply(perspective(angle, w / h, .35, 900), head), -eye[0], -eye[1], -eye[2])
-    const start = ({ program, at }: Program) => { gl.useProgram(program); gl.uniform1i(at('u_shadow'), 0); gl.uniform3f(at('u_eye'), ...eye); gl.uniformMatrix4fv(at('u_matrix'), false, outside); gl.uniformMatrix4fv(at('u_sun'), false, shadow.sun) }
+    const start = ({ program, at }: Program) => { gl.useProgram(program); gl.uniform1i(at('u_shadow'), 0); gl.uniform1i(at('u_stuff'), 3); gl.uniform3f(at('u_eye'), ...eye); gl.uniformMatrix4fv(at('u_matrix'), false, outside); gl.uniformMatrix4fv(at('u_sun'), false, shadow.sun) }
     const inTile = ({ at }: Program, tile: Tile) => {
       const [x, y] = this.corner(tile)
       gl.uniform3f(at('u_eye'), eye[0] - x, eye[1] - y, eye[2])
@@ -483,7 +542,8 @@ export class CabScene {
     const broad = Math.tan(angle / 2) * w / h, slant = Math.hypot(1, broad), sight = [Math.sin(turn), Math.cos(turn)]
     const show = (blocks: Block[], tile: Tile, land = false) => {
       const [cx, cy] = this.corner(tile)
-      for (const { from, count, x, y, reach: known } of blocks) {
+      const far = ({ x, y }: Block) => Math.hypot((land ? x * tile.size[0] : x) + cx - eye[0], (land ? y * tile.size[1] : y) + cy - eye[1])
+      for (const { from, count, x, y, reach: known } of [...blocks].sort((a, b) => far(a) - far(b))) {
         const reach = land ? 170 : known
         const dx = (land ? x * tile.size[0] : x) + cx - eye[0], dy = (land ? y * tile.size[1] : y) + cy - eye[1], ahead = dx * sight[0] + dy * sight[1], aside = Math.abs(dx * sight[1] - dy * sight[0])
         // Looking far up or down brings in what lies at the driver's feet.
@@ -492,7 +552,9 @@ export class CabScene {
         else gl.drawArrays(gl.TRIANGLES, from, count)
       }
     }
-    const tiles = this.loaded
+    const away = (tile: Tile) => { const [x, y] = this.corner(tile); return Math.hypot(x + tile.size[0] / 2 - eye[0], y + tile.size[1] / 2 - eye[1]) }
+    // Nearest first: what they hide then costs nothing.
+    const tiles = [...this.loaded].sort((a, b) => away(a) - away(b))
     const aerial = ({ at }: Program, { photo, size }: Tile) => {
       gl.uniform1i(at('u_photo'), 2)
       gl.uniform3f(at('u_cover'), size[0], size[1], photo ? 1 : 0)
@@ -538,6 +600,8 @@ export class CabScene {
     gl.depthRange(.05, 1)
     start(programs.walls)
     for (const tile of tiles) if (tile.walls) { inTile(programs.walls, tile); gl.bindVertexArray(tile.walls.array); show(tile.walls.blocks, tile) }
+    start(programs.fences)
+    for (const tile of tiles) if (tile.fences) { inTile(programs.fences, tile); gl.bindVertexArray(tile.fences.array); gl.drawArrays(gl.TRIANGLES, 0, tile.fences.count) }
     const neighbours = [...this.neighbours.values()]
       .map(({ vehicle, view, shift, footing }) => {
       const [x, y] = this.around(view!), angle = view!.bearing * RADIAN

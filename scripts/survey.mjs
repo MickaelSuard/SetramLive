@@ -136,13 +136,13 @@ async function survey(key, full) {
 
   // Trees: the highest point of each crown.
   const crown = new Float32Array(W * H), trees = []
-  for (let p = 0; p < W * H; p++) crown[p] = !built[p] && green[p] > .1 && top[p] > 2.2 && top[p] < 40 ? top[p] : 0
+  for (let p = 0; p < W * H; p++) crown[p] = !built[p] && green[p] > (top[p] > 2.2 ? .1 : .14) && top[p] > .9 && top[p] < 40 ? top[p] : 0
   const soft = new Float32Array(W * H)
   for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const p = y * W + x; if (crown[p]) { let sum = 0; for (let a = -1; a < 2; a++) for (let b = -1; b < 2; b++) sum += crown[p + a * W + b] * (a || b ? 1 : 2); soft[p] = sum / 10 } }
   const peaks = []
   for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) {
     const p = y * W + x, h = soft[p]
-    if (h < 2) continue
+    if (h < .8) continue
     const reach = h > 9 ? 2 : 1
     let highest = true
     for (let a = -reach; a <= reach && highest; a++) for (let b = -reach; b <= reach; b++) if (soft[p + a * W + b] > h || soft[p + a * W + b] === h && (a < 0 || !a && b < 0)) { highest = false; break }
@@ -155,7 +155,7 @@ async function survey(key, full) {
     let area = 0
     for (let a = -7; a <= 7; a++) for (let b = -7; b <= 7; b++) { const q = (y + a) * W + x + b; if (Math.hypot(a, b) <= most && y + a >= 0 && y + a < H && x + b >= 0 && x + b < W && !claimed[q] && crown[q] > height * .45) { area++; if (Math.hypot(a, b) <= most * .72) claimed[q] = 1 } }
     const radius = Math.sqrt(area / Math.PI)
-    if (radius < .7) continue
+    if (radius < (height < 2.4 ? .55 : .7)) continue
     trees.push([Number((south + CELL.lat - (y + .5) / H * CELL.lat).toFixed(6)), Number((west + (x + .5) / W * CELL.lng).toFixed(6)), Number(height.toFixed(1)), Number(radius.toFixed(1)), height < 3.2 ? 2 : pines[p] ? 1 : 0])
   }
 
@@ -167,10 +167,13 @@ async function survey(key, full) {
     // Shaded ground still says something where nothing lit is near, once brightened and freed from the blue of the sky.
     weights[p] = stands[p] ? 0 : Math.max(.012, lit)
     const gain = lit < .5 ? Math.min(2.6, 112 / Math.max(28, light)) : 1, grass = Math.max(0, Math.min(1, (green[p] - .04) / .1)), warm = lit < .5 ? [1.1, 1, .84] : [1.04, 1, .93]
+    // Lawns are yellow in summer: no infrared, but warmer than any street, and never as bright as sand or concrete.
+    const dry = Math.max(0, Math.min(1, ((r - b) / Math.max(30, light) - .11) / .06)) * Math.max(0, Math.min(1, (178 - light) / 30)) * lit, soil = Math.max(grass, dry)
     let c = [r * gain * warm[0], g * gain * warm[1], b * gain * warm[2]]
     // Grass is told apart by its infrared: its green is made plain enough for the shader to recognise.
     const l = c[0] * .3 + c[1] * .59 + c[2] * .11
-    c = c.map((v, k) => v * (1 - grass * .7) + [l * .93, l * 1.12, l * .56][k] * grass * .7)
+    c = c.map((v, k) => v * (1 - soil * .9) + [l * .93, l * 1.12, l * .56][k] * soil * .9)
+    if (soil < .3) c[1] = Math.min(c[1], Math.max(c[0], c[2]))
     for (let k = 0; k < 3; k++) values[p * 3 + k] = c[k]
   }
   fill(values, weights, W, H)

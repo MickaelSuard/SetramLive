@@ -23,7 +23,23 @@ await import(pathToFileURL(`${build}/assets/${readdirSync(`${build}/assets`).fin
 globalThis.onmessage({ data: { type: 'load-static-network' } })
 const network = await ready, traces = network.shapes.map(({ points }) => ({ p: points.map(({ lat, lng }) => [lat, lng]) }))
 writeFileSync(`${work}/traces.json`, JSON.stringify(traces))
-writeFileSync(`${work}/stops.json`, JSON.stringify(network.stops.map(({ id, name, lat, lng, transportTypes, locationType }) => ({ id, name, lat, lng, transportTypes, locationType }))))
+// Which way the trams go at each of their stops, in radians from the north: it tells the two tracks apart.
+const headings = new Map(), shapes = new Map(network.shapes.map((shape) => [shape.id, shape.points]))
+for (const [trip, list] of Object.entries(network.tripStopsByTripId)) {
+  const line = shapes.get(network.tripShapeIds[trip])
+  if (line) for (const { stopId } of list) {
+    const stop = network.stopsById[stopId]
+    if (!stop?.transportTypes.includes('Tram') || headings.has(stopId)) continue
+    let least = Infinity
+    for (let k = 1; k < line.length; k++) {
+      const [a, b] = [line[k - 1], line[k]], ex = (b.lng - a.lng) * KX, ey = (b.lat - a.lat) * KY, l = Math.hypot(ex, ey)
+      if (l < .2) continue
+      const px = (stop.lng - a.lng) * KX, py = (stop.lat - a.lat) * KY, t = Math.max(0, Math.min(1, (px * ex + py * ey) / l ** 2)), off = Math.hypot(px - ex * t, py - ey * t)
+      if (off < least) { least = off; headings.set(stopId, Number(Math.atan2(ex, ey).toFixed(3))) }
+    }
+  }
+}
+writeFileSync(`${work}/stops.json`, JSON.stringify(network.stops.map(({ id, name, lat, lng, transportTypes, locationType }) => ({ id, name, lat, lng, transportTypes, locationType, heading: headings.get(id) }))))
 
 const points = new Map(), place = (lat, lng) => `${Math.floor(lat / .001)}:${Math.floor(lng / .0015)}`, wanted = LAYERS.map(() => new Set())
 for (const { p } of traces) for (let i = 1; i < p.length; i++) {
