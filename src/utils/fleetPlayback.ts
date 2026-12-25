@@ -52,6 +52,6 @@ export class FleetPlayback {
   /** The vehicle as the map shows it now; as last received while it cannot be placed. */
   shown = (vehicle: Vehicle): Vehicle => {
     const timeline = this.timelines.get(vehicle.id)
-    return timeline ? drawnVehicle(timeline) : vehicle
+    return timeline ? drawnVehicle(timeline) : { ...vehicle, unplaced: true }
   }
 }

@@ -91,6 +91,8 @@ export type Vehicle = LatLng & {
   /** Stands at one end of its line, where vehicles stop reporting until they leave. */
   atTerminus?: boolean
   waiting?: boolean
+  /** Its position makes no sense yet: known, but not on the map. */
+  unplaced?: boolean
   dwelling?: boolean
   route?: Route
 }

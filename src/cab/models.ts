@@ -1,4 +1,5 @@
 import earcut from 'earcut'
+import { slab } from '../utils/streets.ts'
 import type { vehicleSolids } from '../utils/vehicleModels'
 
 export type Spot = [number, number, number]
@@ -130,34 +131,36 @@ export function busStop(paint: Paint, sheltered: boolean, chosen: boolean) {
 }
 
 /** Tram platform, from left to right along the track ahead. */
-export function platform(paint: Paint, left: number, right: number, chosen: boolean) {
-  paint.extrude([[left, -3], [right, -3], [right, 0], [left, 0]], 0, .29, 0xbcb8ae)
+export function platform(paint: Paint, left: number, right: number, chosen: boolean, deep = 3) {
+  const back = 3 - deep
+  paint.extrude([[left, -deep], [right, -deep], [right, 0], [left, 0]], 0, .29, 0xbcb8ae)
   paint.block(left, right, -.32, 0, .29, .297, 0xe9e6dc)
   paint.block(left, right, -.72, -.42, .29, .298, 0xf0ead2)
   for (const x of [-8.5, 4.5]) {
-    if (x - .6 < left || x + 4.6 > right) continue
-    for (const u of [0, 4]) paint.tube([x + u, -2.7, .29], [x + u, -2.7, 2.85], .05, .05, DARK, 6, .3)
-    paint.profile([[-3, 2.85], [-1.1, 3.02], [-1.1, 3.1], [-3, 2.94]], x - .4, x + 4.4, DARK, .4)
-    paint.block(x, x + 4, -2.74, -2.7, .55, 2.6, GLASS, .9)
-    paint.block(x + .5, x + 3.4, -2.55, -2.1, .72, .78, 0x9b7b56)
-    for (const u of [.8, 3.1]) paint.block(x + u - .03, x + u + .03, -2.4, -2.3, .29, .72, DARK)
+    if (x - .6 < left || x + 4.6 > right || deep < 2) continue
+    for (const u of [0, 4]) paint.tube([x + u, back - 2.7, .29], [x + u, back - 2.7, 2.85], .05, .05, DARK, 6, .3)
+    paint.profile([[-deep, 2.85], [-1.1, 3.02], [-1.1, 3.1], [-deep, 2.94]], x - .4, x + 4.4, DARK, .4)
+    paint.block(x, x + 4, back - 2.74, back - 2.7, .55, 2.6, GLASS, .9)
+    paint.block(x + .5, x + 3.4, back - 2.55, back - 2.1, .72, .78, 0x9b7b56)
+    for (const u of [.8, 3.1]) paint.block(x + u - .03, x + u + .03, back - 2.4, back - 2.3, .29, .72, DARK)
   }
-  for (const x of [left + 1.2, right - 1.2]) { paint.tube([x, -1.9, .29], [x, -1.9, 2.95], .05, .05, STEEL, 8, .3); paint.block(x - .05, x + .05, -2.35, -1.45, 2.35, 2.95, chosen ? 0xf6b92b : 0x145a49, .15) }
-  paint.block(-1.5, -.9, -2.6, -2.2, .29, 1.95, 0x39444a, .4)
+  const post = Math.max(-1.9, .5 - deep)
+  for (const x of [left + 1.2, right - 1.2]) { paint.tube([x, post, .29], [x, post, 2.95], .05, .05, STEEL, 8, .3); paint.block(x - .05, x + .05, post - .45, post + .45, 2.35, 2.95, chosen ? 0xf6b92b : 0x145a49, .15) }
+  paint.block(-1.5, -.9, back - 2.6, back - 2.2, .29, 1.95, 0x39444a, .4)
 }
 
 /** A bridge overhead: slab and parapets along a line. */
 export function deck(paint: Paint, line: readonly Spot[], width: number) {
-  const half = width / 2 + .6, edges = line.map(([x, y, z], k) => {
+  const half = width / 2 + .6, thick = slab(width), edges = line.map(([x, y, z], k) => {
     const a = line[Math.max(0, k - 1)], b = line[Math.min(line.length - 1, k + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = (b[1] - a[1]) / l * half, ny = (a[0] - b[0]) / l * half
     return (side: number, up: number): Spot => [x + nx * side, y + ny * side, z + up]
   })
   for (let k = 1; k < line.length; k++) {
     const [a, b] = [edges[k - 1], edges[k]]
     paint.quad(a(-1, 0), a(1, 0), b(1, 0), b(-1, 0), 0x5a5b5e)
-    paint.quad(a(1, -.9), a(-1, -.9), b(-1, -.9), b(1, -.9), 0x9a968d)
+    paint.quad(a(1, -thick), a(-1, -thick), b(-1, -thick), b(1, -thick), 0x9a968d)
     for (const side of [-1, 1]) {
-      paint.quad(a(side, -.95), b(side, -.95), b(side, .25), a(side, .25), 0xbdb8ac)
+      paint.quad(a(side, -thick), b(side, -thick), b(side, .25), a(side, .25), 0xbdb8ac)
       // Railing: two bars, and a post at each joint.
       for (const up of [.65, 1.05]) paint.tube(a(side, up), b(side, up), .035, .035, 0x6d7478, 4)
       paint.tube(a(side, .2), a(side, 1.05), .035, .035, 0x6d7478, 4)

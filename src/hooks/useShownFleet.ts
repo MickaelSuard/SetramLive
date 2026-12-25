@@ -4,7 +4,7 @@ import { FleetPlayback } from '../utils/fleetPlayback'
 
 const REFRESH_MS = 1_000
 /** What the sheets and the list say of a vehicle. Its place is the map's business. */
-const wording = (vehicle: Vehicle) => [vehicle.tripId, vehicle.route?.id, vehicle.destination, vehicle.upcomingStops?.length, vehicle.upcomingStops?.[0]?.stopId, vehicle.stopName, vehicle.dwelling, vehicle.signalLost, vehicle.waiting, Math.round(vehicle.speed ?? 0), vehicle.signalLost && vehicle.timestamp].join()
+const wording = (vehicle: Vehicle) => [vehicle.tripId, vehicle.route?.id, vehicle.destination, vehicle.upcomingStops?.length, vehicle.upcomingStops?.[0]?.stopId, vehicle.stopName, vehicle.dwelling, vehicle.signalLost, vehicle.waiting, vehicle.unplaced, Math.round(vehicle.speed ?? 0), vehicle.signalLost && vehicle.timestamp].join()
 
 /** The fleet as the map draws it, half a minute behind the feed, refreshed every second. */
 export function useShownFleet(vehicles: Vehicle[], network?: StaticNetwork) {

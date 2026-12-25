@@ -27,10 +27,13 @@ export type Building = {
   /** Colours of the roof seen from above and of the walls seen from the street, 5-6-5 bits; 0 when unknown. */
   tint: number
   paint: number
+  /** Metres left clear underneath, where a street or a tramway runs below. */
+  open?: number
 }
 
 export function encodeBuildings(buildings: readonly Building[], i: number, j: number) {
-  const view = new DataView(new ArrayBuffer(2 + buildings.reduce((size, { ring }) => size + 14 + ring.length * 4, 0)))
+  const above = buildings.flatMap(({ open }, index) => open ? [[index, open]] : [])
+  const view = new DataView(new ArrayBuffer(2 + buildings.reduce((size, { ring }) => size + 14 + ring.length * 4, 0) + above.length * 3))
   let at = 2
   view.setUint16(0, buildings.length)
   for (const { ring, blind, eave, rise, ridge, floors, wall, roof, usage, era, base, tint, paint } of buildings) {
@@ -53,13 +56,15 @@ export function encodeBuildings(buildings: readonly Building[], i: number, j: nu
       at += 4
     })
   }
+  // Those standing over a street come last: a page opened before they existed reads the rest as it always did.
+  for (const [index, open] of above) { view.setUint16(at, index); view.setUint8(at + 2, Math.round(open * 10)); at += 3 }
   return new Uint8Array(view.buffer)
 }
 
 export function decodeBuildings(buffer: ArrayBuffer, i: number, j: number): Building[] {
   const view = new DataView(buffer)
   let at = 2
-  return Array.from({ length: view.getUint16(0) }, () => {
+  const list = Array.from({ length: view.getUint16(0) }, () => {
     const materials = view.getUint8(at + 5), kind = view.getUint8(at + 6), size = view.getUint8(at + 7)
     const building: Building = { ring: [], blind: [], eave: view.getUint16(at) / 10, rise: view.getUint8(at + 2) / 10, ridge: (view.getUint8(at + 3) + .5) / 256 * Math.PI,
       floors: view.getUint8(at + 4), wall: materials >> 4, roof: materials & 15, usage: kind >> 4, era: kind & 15, base: view.getUint16(at + 8) / 50 - 100, tint: view.getUint16(at + 10), paint: view.getUint16(at + 12) }
@@ -71,6 +76,8 @@ export function decodeBuildings(buffer: ArrayBuffer, i: number, j: number): Buil
     }
     return building
   })
+  for (; at + 3 <= buffer.byteLength; at += 3) list[view.getUint16(at)].open = view.getUint8(at + 2) / 10
+  return list
 }
 
 type Colour = readonly [number, number, number]
@@ -88,6 +95,7 @@ export type Block = { from: number; count: number; x: number; y: number; reach: 
 /** Blocks per side of a cell. */
 export const BLOCKS = 5
 
+const BEAM: Colour = [150, 143, 134]
 /** Metres of wall below the lowest corner, so that no daylight shows under a house. */
 const SKIRT = 1
 
@@ -146,6 +154,8 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
       for (const p of [a, b, c, a, c, d]) vertex(p[0], p[1], p[2], 0, 0, normal, colour, 3, [0, 0, 0, seed])
     }
 
+    const { open = 0 } = building, low = open || -SKIRT, beam = Math.min(eave, Math.ceil((open + 1) / storey) * storey)
+    if (open) for (const index of earcut(ring.flat())) vertex(ring[index][0], ring[index][1], open, 0, 0, [0, 0, -1], BEAM, 3, [0, 0, 0, seed])
     ring.forEach((a, k) => {
       material = building.wall
       const b = ring[(k + 1) % ring.length], length = Math.hypot(b[0] - a[0], b[1] - a[1])
@@ -161,13 +171,15 @@ export function buildingMesh(buildings: readonly Building[], i: number, j: numbe
         const [t, w] = [stops[s - 1], stops[s]]
         const p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], q = [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w], hp = top(p), hq = top(q), n = bays || length / 2.75
         const corner = (c: number[], r: number, z: number) => vertex(c[0], c[1], z, r * n, z / storey, normal, wall, (usage === 2 ? 2 : 1) + 4 * building.era, params)
-        corner(p, t, -SKIRT); corner(q, w, -SKIRT); corner(q, w, hq); corner(p, t, -SKIRT); corner(q, w, hq); corner(p, t, hp)
+        corner(p, t, low); corner(q, w, low); corner(q, w, hq); corner(p, t, low); corner(q, w, hq); corner(p, t, hp)
         if (building.blind[k] || length < 1.9 || eave < 2.4) continue
         // Gutters and verges stand out from the wall.
         const out = (c: number[], reach: number, z: number) => [c[0] + normal[0] * reach, c[1] + normal[1] * reach, z], reach = rise ? .24 : .1
         plainQuad(out(p, reach, hp - .06), out(q, reach, hq - .06), out(q, reach, hq + .1), out(p, reach, hp + .1), normal, trim)
         plainQuad(out(p, 0, hp - .06), out(q, 0, hq - .06), out(q, reach, hq - .06), out(p, reach, hp - .06), [0, 0, -1], trim)
         plainQuad(out(p, 0, hp + .12), out(q, 0, hq + .12), out(q, reach, hq + .1), out(p, reach, hp + .1), [0, 0, 1], trim)
+        // The beam that carries the house over the street, up to the next floor.
+        if (open) plainQuad(out(p, .12, low), out(q, .12, low), out(q, .12, beam), out(p, .12, beam), normal, BEAM)
       }
     })
 

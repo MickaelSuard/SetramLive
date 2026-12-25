@@ -4,8 +4,9 @@ import { CELL, cellsAround, STRIDE } from '../utils/buildings'
 import type { Block } from '../utils/buildings'
 import { AHEAD, cabAngle, glide } from '../utils/cabCamera'
 import type { CabView, Look } from '../utils/cabCamera'
+import { fetchAgain } from '../utils/persist'
 import { heightAt, LAND_STRIDE, landIndex } from '../utils/relief'
-import { cellMetres, closest, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth } from '../utils/streets'
+import { cellMetres, closest, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth, slab } from '../utils/streets'
 import type { Point, Street, Tree } from '../utils/streets'
 import { driverPose, vehicleKind, vehicleSolids } from '../utils/vehicleModels'
 import { EDITION } from '../workers/edition'
@@ -33,7 +34,7 @@ const SHADOW = { size: 2_048, half: 120, depth: 240 }
 
 type Part = { array: WebGLVertexArrayObject; buffer: WebGLBuffer; count: number }
 type Track = { line: Point[] }
-type Tile = { key: string; corner: LatLng; size: Point; land?: Part; heights?: Float32Array; photo?: WebGLTexture; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; fences?: Part; masts: Point[]; streets: Street[]; tracks: Track[]; trees: Tree[]; decks: CabTile['decks']; at: (place: LatLng) => Point }
+type Tile = { key: string; corner: LatLng; size: Point; land?: Part; heights?: Float32Array; photo?: WebGLTexture; ground?: Part & { ranges: Block[][] }; walls?: Part & { blocks: Block[] }; fences?: Part; masts: Point[]; lamps: CabTile['lamps']; streets: Street[]; tracks: Track[]; trees: Tree[]; decks: CabTile['decks']; at: (place: LatLng) => Point }
 type Program = { program: WebGLProgram; at: (name: string) => WebGLUniformLocation | null }
 /** Height under a vehicle, and how much it climbs, in radians. */
 type Footing = { z: number; slope: number }
@@ -59,7 +60,7 @@ export class CabScene {
   private squares = landIndex()
   private mesh: WebGLBuffer
   private stop = new AbortController()
-  private worker = new Worker(new URL('../workers/cabWorker.ts', import.meta.url), { type: 'module' })
+  private worker!: Worker
   /** Street furniture pictures use the second texture unit and the ground the third one; the first always holds the shadows. */
   private blank: WebGLTexture
   private raf = 0
@@ -82,11 +83,14 @@ export class CabScene {
   private needle = 0
   private shown = -1
   private stuff: WebGLTexture
-  private platforms: Record<string, [lat: number, lng: number, towards: number, long: number]> = {}
+  /** Where stops stand when their published place is not enough. No length: a bus stop, moved off the way. */
+  private platforms: Record<string, [lat: number, lng: number, towards: number, long: number, deep?: number]> = {}
   private steering = 0
   private props?: Part
   /** Overhead wires come last in the props: too thin for a clean shadow. */
   private casting = 0
+  /** Cells the network failed to bring, and when to ask again. */
+  private missed = new Map<string, { tries: number; at: number }>()
   private forests: Array<Part & { instances: WebGLBuffer; trees: number; index: number }> = []
   private labels: Label[] = []
   private names = new Map<string, WebGLTexture>()
@@ -148,7 +152,7 @@ export class CabScene {
       gl.bindVertexArray(null)
       return { ...part, instances, trees: 0, index }
     })
-    const { signal } = this.stop, read = <T>(name: string, use: (data: T) => void) => fetch(`/rues/${name}.json?v=${EDITION}`, { signal }).then((response) => response.json()).then((data: T) => { use(data); this.stale = true }).catch(() => undefined)
+    const { signal } = this.stop, read = <T>(name: string, use: (data: T) => void) => fetchAgain(`/rues/${name}.json?v=${EDITION}`, signal).then((response) => response.json()).then((data: T) => { use(data); this.stale = true }).catch(() => undefined)
     read<string[]>('abris', (ids) => { this.sheltered = new Set(ids) })
     read<typeof this.platforms>('quais', (list) => { this.platforms = list })
     // Until the materials are there, every surface keeps its plain colour.
@@ -157,7 +161,7 @@ export class CabScene {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.stuff)
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA, 1, 1, STUFF.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(STUFF.length * 4).fill(128))
     void this.dress(signal)
-    this.worker.onmessage = ({ data }: MessageEvent<CabTile>) => this.receive(data)
+    this.hire()
     this.blank = gl.createTexture()
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.blank)
@@ -165,9 +169,26 @@ export class CabScene {
     this.raf = requestAnimationFrame(this.tick)
   }
 
+  /** The worker's own file can be lost on the way too: start another one, which knows nothing yet. */
+  private hire() {
+    let heard = false
+    this.worker = new Worker(new URL('../workers/cabWorker.ts', import.meta.url), { type: 'module' })
+    this.worker.onmessage = ({ data }: MessageEvent<CabTile>) => { heard = true; this.receive(data) }
+    this.worker.onerror = () => {
+      if (heard) return
+      this.worker.terminate()
+      window.setTimeout(() => {
+        if (this.stop.signal.aborted) return
+        for (const [key, tile] of this.tiles) if (tile === 'coming') this.tiles.delete(key)
+        this.told = undefined
+        this.hire()
+      }, 2_000)
+    }
+  }
+
   private async dress(signal: AbortSignal) {
     try {
-      const sheet = await fetch(`/matieres.webp?v=${EDITION}`, { signal }).then((response) => response.blob()).then((blob) => createImageBitmap(blob))
+      const sheet = await fetchAgain(`/matieres.webp?v=${EDITION}`, signal).then((response) => response.blob()).then((blob) => createImageBitmap(blob))
       const squares = await Promise.all(STUFF.map((_, k) => createImageBitmap(sheet, 0, k * STUFF_SIZE, STUFF_SIZE, STUFF_SIZE)))
       sheet.close()
       if (signal.aborted) return
@@ -279,12 +300,13 @@ export class CabScene {
     return part
   }
 
-  private receive({ key, size, ground, walls, fences, masts, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
+  private receive({ key, size, missed, ground, walls, fences, masts, lamps, land, heights, photo, streets, tracks, trees, decks }: CabTile) {
     const old = this.tiles.get(key)
-    if (!old || old === 'none') { photo?.close(); return }
-    if (old !== 'coming') this.drop(old)
+    if (!old || old === 'none' && !this.missed.has(key)) { photo?.close(); return }
+    if (typeof old === 'object') this.drop(old)
+    if (missed) { const tries = (this.missed.get(key)?.tries ?? 0) + 1; this.missed.set(key, { tries, at: performance.now() + Math.min(15_000, 1_500 * 2 ** (tries - 1)) }) } else this.missed.delete(key)
     const { FLOAT, BYTE, UNSIGNED_BYTE } = this.gl, [i, j] = key.split('_').map(Number)
-    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, masts, heights,
+    this.tiles.set(key, !ground && !walls ? 'none' : { key, corner: { lat: i * CELL.lat, lng: j * CELL.lng }, at: cellMetres(i, j), size, streets, tracks, trees, decks, masts, lamps, heights,
       fences: fences && this.upload(fences.data, fences.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]),
       land: land && this.laid(land), photo: photo && this.aerial(photo),
       ground: ground && { ...this.upload(ground.data, ground.count, GROUND_STRIDE, [[0, 3, FLOAT, false, 0], [3, 2, FLOAT, false, 12], [5, 4, UNSIGNED_BYTE, false, 20]]), ranges: ground.ranges },
@@ -307,10 +329,13 @@ export class CabScene {
   private fetchAround(place: LatLng) {
     const wanted = cellsAround(place, SIGHT)
     for (const [i, j] of wanted) if (!this.tiles.has(`${i}_${j}`)) { this.tiles.set(`${i}_${j}`, 'coming'); this.worker.postMessage({ cell: [i, j] } satisfies CabOrder) }
-    if (!this.announced && cellsAround(place, 60).every(([i, j]) => { const tile = this.tiles.get(`${i}_${j}`); return tile && tile !== 'coming' })) { this.announced = true; this.onReady() }
+    // A cut on the way must not leave a hole in the town: ask again, more and more rarely.
+    for (const [i, j] of wanted) { const lost = this.missed.get(`${i}_${j}`); if (lost && lost.at < performance.now()) { lost.at = Infinity; this.worker.postMessage({ cell: [i, j] } satisfies CabOrder) } }
+    // Without any street, wait a little longer before showing an empty scene.
+    if (!this.announced && cellsAround(place, 60).every(([i, j]) => { const tile = this.tiles.get(`${i}_${j}`); return tile && tile !== 'coming' && (tile !== 'none' || (this.missed.get(`${i}_${j}`)?.tries ?? 9) > 2) })) { this.announced = true; this.onReady() }
     if (this.tiles.size <= 6) return
     const kept = new Set(cellsAround(place, KEEP).map(([i, j]) => `${i}_${j}`))
-    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') this.drop(tile); this.tiles.delete(key) }
+    for (const [key, tile] of this.tiles) if (!kept.has(key)) { if (typeof tile === 'object') this.drop(tile); this.tiles.delete(key); this.missed.delete(key) }
     if (this.loaded.some(({ key }) => !kept.has(key))) this.settle()
   }
 
@@ -352,7 +377,7 @@ export class CabScene {
       const { x, y, towards } = (known ? { x: place[0], y: place[1], towards: known[2] } : tram ? platformBerth(lines, p) : kerbBerth(near, p, heading)) ?? { x: p[0], y: p[1], towards: heading - Math.PI / 2 }
       const ground = level(x, y), run = tram ? 15 : 2, lean = (level(x + Math.cos(towards) * run, y - Math.sin(towards) * run) - level(x - Math.cos(towards) * run, y + Math.sin(towards) * run)) / run / 2
       paint.from(x, y, ground, towards, lean)
-      if (known) platform(paint, -known[3] / 2, known[3] / 2, chosen)
+      if (known?.[3]) platform(paint, -known[3] / 2, known[3] / 2, chosen, known[4])
       else if (tram) {
         // A platform stops where a street crosses.
         const reach = [-1, 1].map((side) => {
@@ -363,7 +388,7 @@ export class CabScene {
         platform(paint, reach[0], reach[1], chosen)
       }
       else busStop(paint, this.sheltered.has(stop.id), chosen)
-      taken.push({ x: x - Math.sin(towards) * 1.5, y: y - Math.cos(towards) * 1.5, dx: Math.cos(towards), dy: -Math.sin(towards), long: known ? known[3] / 2 + 1 : tram ? 18 : 4, deep: tram ? 3.4 : 3 })
+      taken.push({ x: x - Math.sin(towards) * 1.5, y: y - Math.cos(towards) * 1.5, dx: Math.cos(towards), dy: -Math.sin(towards), long: known?.[3] ? known[3] / 2 + 1 : tram ? 18 : 4, deep: tram ? 3.4 : 3 })
       this.labels.push({ texture: this.nameOf(stop, chosen), spot: [x - Math.sin(towards) * (tram ? 1.9 : 0), y - Math.cos(towards) * (tram ? 1.9 : 0), ground + (tram ? 3.5 : 3.05)], chosen })
     }
     const free = (x: number, y: number) => taken.every((t) => Math.abs((x - t.x) * t.dx + (y - t.y) * t.dy) > t.long || Math.abs((x - t.x) * t.dy - (y - t.y) * t.dx) > t.deep)
@@ -384,20 +409,9 @@ export class CabScene {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lists[forest.index]), gl.DYNAMIC_DRAW)
     })
 
-    // No lamp in a pedestrian street, on the rails, or where there is no pavement to stand on.
-    for (const { line, width, urban, path, walk, lit, pavements } of near) {
-      if (!urban || path || walk || !lit || width < 5) continue
-      let along = 0, next = 14, side = 1
-      for (let k = 1; k < line.length; k++) {
-        const [a, b] = [line[k - 1], line[k]], length = Math.hypot(b[0] - a[0], b[1] - a[1])
-        for (; next < along + length; next += 27, side = -side) {
-          const t = (next - along) / length, dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length, out = (width / 2 + .7) * side
-          const p: Point = [a[0] + (b[0] - a[0]) * t + dy * out, a[1] + (b[1] - a[1]) * t - dx * out]
-          if (Math.hypot(...p) > DETAIL * .8 || !pavements[side > 0 ? 1 : 0] || !free(p[0], p[1]) || lines.some((track) => closest(track, p).off < 2.6) || (nearestStreet(near.filter((street) => street.line !== line), p, 9)?.off ?? 9) < 6) continue
-          lamp(paint.from(p[0], p[1], level(...p), Math.atan2(-dy * side, dx * side)))
-        }
-        along += length
-      }
+    for (const tile of tiles) {
+      const [cx, cy] = this.corner(tile)
+      for (const [x, y, angle] of tile.lamps) if (Math.hypot(x + cx, y + cy) < DETAIL * .8 && free(x + cx, y + cy)) lamp(paint.from(x + cx, y + cy, level(x + cx, y + cy), angle))
     }
     for (const tile of tiles) for (const { line, width } of tile.decks) {
       const [x, y] = this.corner(tile), here = line.map((p): Spot => [p[0] + x, p[1] + y, p[2]])
@@ -416,12 +430,17 @@ export class CabScene {
         wirePole(paint.from(x, y, level(x, y), angle), [Math.max(...reaches.filter((reach) => reach > 0)), Math.min(...reaches.filter((reach) => reach < 0))].filter(Number.isFinite))
       }
     }
+    const bridges = tiles.flatMap((tile) => { const [x, y] = this.corner(tile); return tile.decks.map(({ line, width }) => ({ width, line: line.map((p): Spot => [p[0] + x, p[1] + y, p[2]]) })) }).filter(({ line }) => line.some((p) => Math.hypot(p[0], p[1]) < DETAIL))
+    /** Below a bridge the wires come down to its underside. */
+    const ceiling = (p: Point) => Math.min(...bridges.map(({ line, width }) => closest(line as unknown as Point[], p).off < width / 2 + 1.5 ? Math.min(...line.map(([, , z]) => z)) - slab(width) - .08 : Infinity))
     for (const { line } of rails) {
       for (let k = 1; k < line.length; k++) {
         const [a, b] = [line[k - 1], line[k]]
-        if (Math.min(Math.hypot(...a), Math.hypot(...b)) < DETAIL * .75) {
-          const low = level(...a), high = level(...b)
-          for (const up of [5.75, 6.35]) wires.push([[a[0], a[1], low + up], [b[0], b[1], high + up]])
+        if (Math.min(Math.hypot(...a), Math.hypot(...b)) >= DETAIL * .75) continue
+        const pieces = bridges.length ? Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 6)) : 1, at = (t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        for (let n = 1; n <= pieces; n++) {
+          const [p, q] = [at((n - 1) / pieces), at(n / pieces)], [low, high] = [level(...p), level(...q)], [here, there] = bridges.length ? [ceiling(p), ceiling(q)] : [Infinity, Infinity]
+          for (const [up, under] of [[5.75, .12], [6.35, 0]]) wires.push([[p[0], p[1], Math.min(low + up, here - under)], [q[0], q[1], Math.min(high + up, there - under)]])
         }
       }
     }

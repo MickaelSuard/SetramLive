@@ -13,7 +13,8 @@ Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les 
 - Positions affichées avec 30 secondes de décalage : le mouvement est rejoué entre deux relevés confirmés, sans dépasser la dernière position connue. À l'ouverture, chaque véhicule arrive sur sa première position en suivant sa ligne, d'après la vitesse transmise. Les fiches et la liste décrivent le même instant que la carte ; les heures de passage, elles, sont les plus récentes connues.
 - Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « au terminus », pas « signal perdu ».
 - Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
-- Sur téléphone, un volet à trois hauteurs remplace le panneau latéral.
+- Sur téléphone, un volet à trois hauteurs remplace le panneau latéral. Le bouton retour ferme les fiches une à une avant de quitter le site.
+- Une coupure ne casse rien : les fichiers ratés sont redemandés, la carte et la cabine se relancent si le téléphone coupe la 3D, et une page ouverte avant une mise en ligne se recharge d’elle-même.
 - Frontend uniquement: aucun backend n'est requis grâce aux en-têtes CORS des flux publics.
 
 ## Scripts
@@ -51,9 +52,15 @@ node scripts/survey.mjs <travail> public      # relief, sol, arbres, haies, toit
 node scripts/facades.mjs <travail>            # environ 30 min, une requête à la fois
 node scripts/streets.mjs <travail> public/relief public/rues
 node scripts/buildings.mjs <travail> public/relief public/batiments
+node scripts/bus-paths.mjs <travail> public/reseau.bin src/constants/busPaths.json
+node scripts/network.mjs public/reseau.bin
+node scripts/clear-way.mjs public            # en dernier : dégage le passage des trams et des bus
 node scripts/materials.mjs <travail> public/matieres.webp
 ```
 
 **Ponts et souterrains :** le sol n’a qu’une hauteur par endroit, alors qu’à un croisement un véhicule passe dessus et un autre dessous. `public/rues/niveaux.json` garde la hauteur de chaque pont et passage inférieur emprunté par une ligne ; la cabine choisit la bonne d’après le trajet du véhicule (`src/utils/levels.ts`).
+
+`clear-way.mjs` suit chaque ligne mètre par mètre et écarte ce qui la gêne : arbres, réverbères, clôtures, quais, ponts trop bas. Les relevés dont viennent ces éléments se contredisent d’un mètre ou deux. `tests/clear-way.test.mjs` refuse toute donnée où un véhicule traverserait quelque chose.
+`bus-paths.mjs` remet sur les rues les tracés publiés qui sautent en ligne droite à travers des maisons ou coupent un rond-point : c’est le trajet le plus probable, pas un relevé.
 
 `survey.mjs` mesure les carrés déjà présents dans `public/rues` : si `streets.mjs` en ajoute, relancer les deux.

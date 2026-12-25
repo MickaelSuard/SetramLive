@@ -7,7 +7,7 @@ import { tripStopTimes } from '../utils/timetable'
 import { Delay } from './Delay'
 import { RouteBadge } from './RouteBadge'
 
-export function VehicleHead({ vehicle, late, departure, brief, onClose }: { vehicle?: Vehicle; late?: number; departure?: number; brief?: boolean; onClose: () => void }) {
+export function VehicleHead({ vehicle, searching, late, departure, brief, onClose }: { vehicle?: Vehicle; searching?: boolean; late?: number; departure?: number; brief?: boolean; onClose: () => void }) {
   const tram = vehicle?.route?.type === 'Tram'
   const state = !vehicle || brief ? undefined : vehicle.signalLost ? `signal perdu, vu il y a ${formatAge(vehicle.timestamp)}`
     : vehicle.waiting ? departure ? `au terminus, départ à ${formatTime(departure)}` : 'en attente au terminus'
@@ -16,7 +16,7 @@ export function VehicleHead({ vehicle, late, departure, brief, onClose }: { vehi
     <div className="sheet-head">
       {vehicle && <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? '–'} />}
       <div className="sheet-title">
-        <h2>{vehicle ? vehicle.destination ?? vehicle.route?.longName ?? 'Sans ligne' : 'Véhicule introuvable'}</h2>
+        <h2>{vehicle ? vehicle.destination ?? vehicle.route?.longName ?? 'Sans ligne' : searching ? 'Recherche…' : 'Véhicule introuvable'}</h2>
         {vehicle && <p data-lost={vehicle.signalLost}>{tram ? 'Tram' : 'Bus'} {vehicle.label}{state && ` · ${state}`}{late !== undefined && <> · <Delay minutes={late} /></>}</p>}
       </div>
       <button type="button" className="icon-button" aria-label="Fermer la fiche véhicule" onClick={onClose}><X size={20} aria-hidden="true" /></button>
@@ -24,19 +24,20 @@ export function VehicleHead({ vehicle, late, departure, brief, onClose }: { vehi
   )
 }
 
-type VehicleSheetProps = { vehicle?: Vehicle; network?: StaticNetwork; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectStop: (stopId: string) => void; onCab?: () => void }
+type VehicleSheetProps = { vehicle?: Vehicle; searching?: boolean; network?: StaticNetwork; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectStop: (stopId: string) => void; onCab?: () => void }
 
-export function VehicleSheet({ onCab, ...props }: VehicleSheetProps) {
-  if (!props.vehicle) return <p className="empty">Ce véhicule n’envoie plus sa position.</p>
+export function VehicleSheet({ onCab, searching, ...props }: VehicleSheetProps) {
+  if (!props.vehicle) return <p className="empty">{searching ? 'Recherche du véhicule…' : 'Ce véhicule n’envoie plus sa position.'}</p>
   return (
     <>
-      {onCab && !props.vehicle.signalLost && <button type="button" className="cab-entry" onClick={onCab}><Gauge size={20} aria-hidden="true" /> Vue conducteur</button>}
+      {props.vehicle.unplaced && <p className="notice">Position imprécise : il n’est pas affiché sur la carte pour l’instant.</p>}
+      {onCab && !props.vehicle.signalLost && !props.vehicle.unplaced && <button type="button" className="cab-entry" onClick={onCab}><Gauge size={20} aria-hidden="true" /> Vue conducteur</button>}
       <NextStops {...props} vehicle={props.vehicle} />
     </>
   )
 }
 
-function NextStops({ vehicle, network, live, now, onSelectStop }: Omit<VehicleSheetProps, 'vehicle' | 'onCab'> & { vehicle: Vehicle }) {
+function NextStops({ vehicle, network, live, now, onSelectStop }: Omit<VehicleSheetProps, 'vehicle' | 'searching' | 'onCab'> & { vehicle: Vehicle }) {
   if (!vehicle.upcomingStops) return <p className="empty">{network ? 'Ce véhicule n’indique pas sa course : ses prochains arrêts ne sont pas connus.' : 'Chargement des arrêts…'}</p>
   if (!vehicle.upcomingStops.length) return <p className="empty">Fin de parcours.</p>
   const pattern = vehicle.tripId ? network?.tripStopsByTripId[vehicle.tripId] ?? [] : []

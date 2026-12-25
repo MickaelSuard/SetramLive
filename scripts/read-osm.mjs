@@ -31,7 +31,7 @@ function packed(buffer = new Uint8Array(), signed = false) {
 const one = (list, field) => list.find(([name]) => name === field)?.[1]
 const deltas = (values) => { let sum = 0; return values.map((value) => (sum += value)) }
 
-const places = new Map(), found = { crossings: [], stops: [], shelters: [], masts: [], tracks: [], platforms: [], ways: [], squares: [], barriers: [] }
+const places = new Map(), found = { crossings: [], stops: [], shelters: [], masts: [], tracks: [], platforms: [], ways: [], squares: [], barriers: [], passages: [] }
 const inside = ([lat, lng]) => lat > AREA.south && lat < AREA.north && lng > AREA.west && lng < AREA.east
 function node(tags, at) {
   if (tags.power === 'catenary_mast') found.masts.push(at)
@@ -39,12 +39,17 @@ function node(tags, at) {
   if (tags.highway === 'bus_stop' || tags.public_transport === 'platform') found.stops.push({ at, name: tags.name, shelter: tags.shelter })
   if (tags.amenity === 'shelter') found.shelters.push(at)
 }
-const KEPT = ['name', 'highway', 'surface', 'lanes', 'lane_markings', 'lit', 'sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right', 'cycleway', 'cycleway:both', 'cycleway:left', 'cycleway:right', 'barrier', 'height', 'bridge', 'service', 'railway', 'area']
+const KEPT = ['name', 'highway', 'surface', 'lanes', 'lane_markings', 'lit', 'sidewalk', 'sidewalk:both', 'sidewalk:left', 'sidewalk:right', 'cycleway', 'cycleway:both', 'cycleway:left', 'cycleway:right', 'barrier', 'height', 'bridge', 'service', 'railway', 'area', 'oneway', 'junction', 'access', 'bus', 'psv', 'motor_vehicle']
 function way(tags, refs) {
   const closed = refs[0] === refs.at(-1), square = tags.place === 'square' || tags.highway === 'pedestrian' && (tags.area === 'yes' || closed)
   const kind = tags.railway === 'tram' ? 'tracks' : tags.public_transport === 'platform' || tags.railway === 'platform' ? 'platforms' : tags.amenity === 'shelter' ? 'shelters' : square && closed ? 'squares'
     : /^(hedge|wall|fence|retaining_wall)$/.test(tags.barrier ?? '') ? 'barriers' : tags.highway && !/^(footway|path|steps|cycleway|track|corridor|proposed|construction|platform)$/.test(tags.highway) ? 'ways' : undefined
   const points = kind ? refs.map((id) => places.get(id)).filter(Boolean) : []
+  // Where a house stands over the way.
+  if (tags.tunnel === 'building_passage' && tags.covered !== 'arcade' && (tags.highway || tags.railway === 'tram')) {
+    const line = refs.map((id) => places.get(id)).filter(Boolean)
+    if (line.length > 1) found.passages.push({ points: line, kind: tags.railway ? 'tram' : /^(footway|path|steps|cycleway|pedestrian|corridor)$/.test(tags.highway) ? 'foot' : 'road', width: Number(tags.width) || 0, lanes: Number(tags.lanes) || 0, high: Number(tags.maxheight) || 0 })
+  }
   if (!points.length) return
   if (kind === 'shelters') found.shelters.push([0, 1].map((k) => points.reduce((sum, p) => sum + p[k], 0) / points.length))
   else found[kind].push({ points, tags: Object.fromEntries(KEPT.filter((key) => tags[key]).map((key) => [key, tags[key]])) })

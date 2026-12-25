@@ -35,3 +35,15 @@ test('les fichiers publiés se lisent et donnent des hauteurs plausibles', () =>
   assert.ok(list.length > 300, String(list.length))
   assert.ok(list.every(({ eave, rise, ring }) => eave > 1.5 && eave < 90 && rise <= 25.5 && ring.length >= 3))
 })
+test('un immeuble au-dessus d’une rue garde le passage libre, une fois écrit et relu', () => {
+  const [plain, over] = decodeBuildings(encodeBuildings([house(), house({ eave: 26, floors: 9, rise: 0, open: 6.6 })], I, J).buffer, I, J)
+  assert.deepEqual([plain.open, over.open], [undefined, 6.6])
+  const all = points(buildingMesh([over], I, J))
+  assert.ok(Math.abs(Math.min(...all.map(({ z }) => z)) - 6.6) < .01 && Math.max(...all.map(({ z }) => z)) > 25.9)
+})
+test('à Comtes du Maine, rien ne barre les rails', () => {
+  const list = decodeBuildings(new Uint8Array(readFileSync(new URL('../public/batiments/4800_13.bin', import.meta.url))).buffer, 4800, 13)
+  const inside = (ring, lat, lng) => ring.reduce((is, a, k) => { const b = ring[(k + 1) % ring.length]; return a.lat > lat !== b.lat > lat && lng < (b.lng - a.lng) * (lat - a.lat) / (b.lat - a.lat) + a.lng ? !is : is }, false)
+  const over = [[48.00391, .19982], [48.00387, .1998], [48.00391, .19986], [48.00391, .19971]].map(([lat, lng]) => list.filter(({ ring }) => inside(ring, lat, lng)))
+  assert.ok(over.every((found) => found.length === 1 && found[0].open > 6), JSON.stringify(over.map((found) => found.map(({ open }) => open))))
+})

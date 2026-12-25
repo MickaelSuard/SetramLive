@@ -1,12 +1,15 @@
-import { LngLat, LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
-import type { FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, SymbolLayerSpecification } from 'maplibre-gl'
+import { addProtocol, LngLat, LngLatBounds, Map as GLMap, Marker as GLMarker } from 'maplibre-gl'
+import type { FillExtrusionLayerSpecification, FilterSpecification, GeoJSONSource, MapGeoJSONFeature, MapMouseEvent, SymbolLayerSpecification } from 'maplibre-gl'
 import type { FeatureCollection, LineString, Point, Polygon } from 'geojson'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_CENTER } from '../constants/endpoints'
+import passages from '../constants/passages.json'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
+import { usePart } from '../hooks/usePart'
 import { centerKeeping, followFraction } from '../utils/cameraFollow'
 import type { LatLng, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
+import { spotsInTile, withoutBuildings } from '../utils/tilePassages'
 import { stopsAtZoom } from '../utils/visibleStops'
 import { VEHICLE_DETAIL_ZOOM, vehicleIconSize, vehicleZoomRanges } from '../utils/vehicleZoom'
 
@@ -20,16 +23,34 @@ const CENTER = coordinates(DEFAULT_CENTER)
 const HOME_ZOOM = 12.6
 const MAX_ZOOM = 19
 const MAX_PITCH = 65
+/** Losses of the drawing context forgiven within this time, before turning to the plain map. */
+const MAX_LOSSES = 3
+const STEADY_MS = 60_000
 const TILT = 53
 const PAUSE_DRAG_PX = 28
 const BUILDINGS = 'building-3d'
+/** Houses standing over a street or a tramway. */
+const PASSAGES = 'setram-passages'
 const STOP_LAYER = 'setram-stops'
 const STOP_NAMES = 'setram-stop-names'
 const VEHICLE_LAYER = 'setram-vehicles'
 const VEHICLE_LABELS = 'setram-vehicle-labels'
 const ROUTE_LAYER = 'setram-routes'
-const CabView = lazy(() => import('./CabView'))
+const loadCab = () => import('./CabView')
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
+
+/** Basemap tiles where a house has to be opened go through here; every other tile is fetched as usual. */
+const OPENED = 'passages'
+const spotsAt = (url: string) => {
+  const [, zoom, x, y] = url.match(/\/(\d+)\/(\d+)\/(\d+)\.pbf/)?.map(Number) ?? []
+  return zoom >= 13 ? spotsInTile(passages.spots, zoom, x, y) : []
+}
+addProtocol(OPENED, async ({ url }, { signal }) => {
+  const address = url.slice(OPENED.length + 3), response = await fetch(address, { signal })
+  if (!response.ok) throw new Error(`Tile ${response.status}`)
+  const tile = await response.arrayBuffer()
+  try { return { data: withoutBuildings(new Uint8Array(tile), spotsAt(address)).buffer } } catch { return { data: tile } }
+})
 
 type Mode = '2D' | '3D'
 type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; cab: boolean; late?: number; onExitCab: () => void }
@@ -45,11 +66,17 @@ export function VectorTransitMap(props: VectorProps) {
   const displays = useRef(new Map<string, { marker: GLMarker; element: HTMLButtonElement; signature: string }>())
   const boardingScenes = useRef(new Map<string, GLMarker>())
   const flatZoom = useRef(HOME_ZOOM)
+  /** Phones take the drawing context back in the background or when short of memory: start a new map at the same place. */
+  const [round, setRound] = useState(0)
+  const kept = useRef<{ center: [number, number]; zoom: number }>({ center: CENTER, zoom: HOME_ZOOM })
+  const losses = useRef<number[]>([])
   const actions = useRef(props)
   const modelsDrawn = useRef(false)
   const [ready, setReady] = useState(false)
   const [mode, setMode] = useState<Mode>('2D')
   const [stopOptions, setStopOptions] = useState<Stop[]>([])
+  const { part: seat, failed: noSeat, retry: retrySeat } = usePart(loadCab, Boolean(cab))
+  const CabView = seat?.default
   const selectedStop = selectedStopId ? network?.stopsById[selectedStopId] : undefined
   const selectedVehicle = allVehicles.find(({ id }) => id === selectedVehicleId)
   const visibleVehicles = useMemo(() => selectedVehicle && !vehicles.some(({ id }) => id === selectedVehicle.id)
@@ -83,8 +110,9 @@ export function VectorTransitMap(props: VectorProps) {
     const mountedScenes = boardingScenes.current
     let map: GLMap
     try {
-      map = new GLMap({ container: container.current, style: 'https://tiles.openfreemap.org/styles/liberty', center: CENTER,
-        zoom: HOME_ZOOM, minZoom: 10, maxZoom: MAX_ZOOM, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
+      map = new GLMap({ container: container.current, style: 'https://tiles.openfreemap.org/styles/liberty', ...kept.current,
+        transformRequest: (url, type) => type === 'Tile' && spotsAt(url).length ? { url: `${OPENED}://${url}` } : { url },
+        minZoom: 10, maxZoom: MAX_ZOOM, maxPitch: 0, dragRotate: false, pitchWithRotate: false,
         touchPitch: false, renderWorldCopies: false })
     } catch {
       onUnavailable()
@@ -95,6 +123,23 @@ export function VectorTransitMap(props: VectorProps) {
     map.keyboard.disableRotation()
     map.getCanvas().setAttribute('aria-label', 'Carte des bus et tramways du Mans')
     const timeout = window.setTimeout(onUnavailable, 18000)
+    let again = 0, left = false
+    const restart = () => setRound((count) => count + 1)
+    map.on('webglcontextlost', () => {
+      if (left) return
+      // Its style is gone: nothing may ask it anything from now on.
+      mapRef.current = null
+      const { lng, lat } = map.getCenter(), now = performance.now()
+      kept.current = { center: [lng, lat], zoom: map.getZoom() }
+      losses.current = [...losses.current.filter((at) => now - at < STEADY_MS), now]
+      window.clearTimeout(timeout)
+      setReady(false)
+      setMode('2D')
+      if (losses.current.length > MAX_LOSSES) { onUnavailable(); return }
+      // In the background it would be taken back at once.
+      if (document.hidden) document.addEventListener('visibilitychange', restart, { once: true })
+      else again = window.setTimeout(restart, 300 * losses.current.length)
+    })
     const observer = new ResizeObserver(() => map.resize())
     observer.observe(container.current)
     const trackPitch = () => { frame.current?.setAttribute('data-pitch', String(map.getPitch())) }
@@ -167,8 +212,12 @@ export function VectorTransitMap(props: VectorProps) {
       if (feature?.layer.id === STOP_LAYER) actions.current.onSelectStop(id)
       else actions.current.onSelectVehicle(id)
     })
+    const place = container.current
     return () => {
+      left = true
       window.clearTimeout(timeout)
+      window.clearTimeout(again)
+      document.removeEventListener('visibilitychange', restart)
       observer.disconnect()
       pointerEvents.abort()
       endPointer()
@@ -177,9 +226,10 @@ export function VectorTransitMap(props: VectorProps) {
       mountedScenes.forEach(marker => marker.remove())
       mountedScenes.clear()
       mapRef.current = null
-      map.remove()
+      // A map that lost its context is already half gone.
+      try { map.remove() } catch { place.replaceChildren() }
     }
-  }, [onUnavailable])
+  }, [onUnavailable, round])
 
   useEffect(() => {
     const map = mapRef.current
@@ -415,7 +465,7 @@ export function VectorTransitMap(props: VectorProps) {
     const map = mapRef.current
     if (mode === next || !ready || !map) return
     const spatial = next === '3D'
-    if (map.getLayer(BUILDINGS)) map.setLayoutProperty(BUILDINGS, 'visibility', spatial ? 'visible' : 'none')
+    for (const id of [BUILDINGS, PASSAGES]) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_MODELS, 'visibility', spatial ? 'visible' : 'none')
     map.setLayoutProperty(VEHICLE_LABELS, 'visibility', spatial ? 'visible' : 'none')
     for (const id of [VEHICLE_BEAKS, VEHICLE_PICTOGRAMS]) {
@@ -454,9 +504,11 @@ export function VectorTransitMap(props: VectorProps) {
         </select>
       )}
       {cab && selectedVehicleId && (
-        <Suspense fallback={<div className="cab-view"><p className="cab-wait" role="status">Installation en cabine…</p></div>}>
-          <CabView vehicles={animatedVehicles} id={selectedVehicleId} network={network} late={props.late} onExit={props.onExitCab} />
-        </Suspense>
+        CabView ? <CabView vehicles={animatedVehicles} id={selectedVehicleId} network={network} late={props.late} onExit={props.onExitCab} />
+          : <div className="cab-view"><div className="cab-wait" role="status">
+            <p>{noSeat ? 'La vue conducteur n’a pas pu se charger.' : 'Installation en cabine…'}</p>
+            {noSeat && <><button type="button" onClick={retrySeat}>Réessayer</button><button type="button" onClick={props.onExitCab}>Revenir à la carte</button></>}
+          </div></div>
       )}
       <MapControls onZoomIn={() => mapRef.current?.zoomIn({ duration: duration() })}
         onZoomOut={() => mapRef.current?.zoomOut({ duration: duration() })}
@@ -483,6 +535,9 @@ function addLayers(map: GLMap) {
     map.setLayoutProperty(BUILDINGS, 'visibility', 'none')
     map.setPaintProperty(BUILDINGS, 'fill-extrusion-height', ['to-number', ['get', 'render_height'], 6])
     map.setPaintProperty(BUILDINGS, 'fill-extrusion-base', ['to-number', ['get', 'render_min_height'], 0])
+    map.addSource(PASSAGES, { type: 'geojson', data: { type: 'FeatureCollection', features: passages.parts.map(({ ring, base, top }) => ({ type: 'Feature', properties: { base, top }, geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] } })) } })
+    const { paint, minzoom } = map.getStyle().layers.find(({ id }) => id === BUILDINGS) as FillExtrusionLayerSpecification
+    map.addLayer({ id: PASSAGES, type: 'fill-extrusion', source: PASSAGES, minzoom, layout: { visibility: 'none' }, paint: { ...paint, 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'] } })
   }
   for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, {
     type: 'geojson', data: EMPTY,

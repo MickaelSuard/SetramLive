@@ -56,7 +56,8 @@ export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: num
   const rails = rail && geometry?.mappedRails ? shape : undefined
   const begin = (): Timeline | undefined => {
     const match = rails && matchTramFix(rails, vehicle)
-    if (rails && !match) return undefined
+    // Trams turn round on tracks beyond the end of their trip: standing there, they are where they say.
+    if (rails && !match && !(vehicle.atTerminus && (vehicle.speed ?? 0) <= MOVING_KMH)) return undefined
     const first: Fix = { time, vehicle, position: match ?? vehicle, onRails: Boolean(match) }
     // Nothing is known yet of the half minute before: let the vehicle drive up to this fix along its route, so that it
     // moves at once, and at the right moment, instead of waiting there for the next one.

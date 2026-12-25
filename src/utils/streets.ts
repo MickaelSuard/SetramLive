@@ -52,9 +52,12 @@ const TREES: Array<Tree['kind']> = ['broad', 'conifer', 'bush']
 export type Deck = { points: Array<LatLng & { z: number }>; width: number; /** Drawn only while this level is not raised. */ level?: number }
 /** `angle` is the direction of the street, in radians from the east. */
 export type Crossing = LatLng & { angle: number; width: number }
-export type Streets = { roads: Road[]; tracks: Track[]; areas: Area[]; trees: Tree[]; crossings: Crossing[]; decks: Deck[]; barriers: Barrier[]; /** Masts holding the overhead wires. */ masts: LatLng[]; density: Uint8Array }
+export type Streets = { roads: Road[]; tracks: Track[]; areas: Area[]; trees: Tree[]; crossings: Crossing[]; decks: Deck[]; barriers: Barrier[]; /** Masts holding the overhead wires. */ masts: LatLng[]; density: Uint8Array; /** Street lamps, leaning over the street: `angle` in radians. */ lamps?: Lamp[] }
+export type Lamp = LatLng & { angle: number }
+/** Metres from the surface of a bridge to its underside: a footbridge is thin. */
+export const slab = (width: number) => width < 4 ? .45 : .95
 
-export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, barriers, masts, density }: Streets, i: number, j: number) {
+export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, barriers, masts, density, lamps = [] }: Streets, i: number, j: number) {
   const bytes: number[] = []
   const u8 = (value: number) => bytes.push(Math.max(0, Math.min(255, Math.round(value))))
   const u16 = (value: number) => { const v = Math.max(0, Math.min(65_535, Math.round(value))); bytes.push(v >> 8, v & 255) }
@@ -80,6 +83,9 @@ export function encodeStreets({ roads, tracks, areas, trees, crossings, decks, b
   u16(masts.length)
   masts.forEach(place)
   density.forEach(u8)
+  // Last, so that a page opened before they existed still reads the rest.
+  u16(lamps.length)
+  for (const lamp of lamps) { place(lamp); u8((lamp.angle / 2 / Math.PI % 1 + 1) % 1 * 256) }
   return new Uint8Array(bytes)
 }
 
@@ -103,6 +109,7 @@ export function decodeStreets(buffer: ArrayBuffer, i: number, j: number): Street
     barriers: several(u16(), () => ({ kind: BARRIERS[u8()], height: u8() / 10, points: several(u8(), place) })),
     masts: several(u16(), place),
     density: new Uint8Array(several((DENSITY + 1) ** 2, u8)),
+    lamps: at < buffer.byteLength ? several(u16(), () => ({ ...place(), angle: u8() / 128 * Math.PI })) : [],
   }
 }
 
@@ -282,13 +289,16 @@ export function nearestStreet(streets: Iterable<Street>, [px, py]: Point, reach:
   return best
 }
 
+/** Metres across the body of a bus. */
+const BUS = 2.54
 /** Metres to the right that bring a bus from its published route to its lane on the street as drawn. */
 export function laneShift(streets: Iterable<Street>, point: Point, heading: number) {
   const near = nearestStreet(streets, point, 9, heading)
   if (!near) return 0
   const { street: { width, lanes, oneway, walk }, x, y } = near
   const middle = (x - point[0]) * Math.cos(heading) - (y - point[1]) * Math.sin(heading)
-  return middle + (oneway && lanes < 2 || walk ? 0 : Math.min(width / 4, 2.2))
+  // In a narrow street, no further than keeps its wheels off the kerb.
+  return middle + (oneway && lanes < 2 || walk ? 0 : Math.max(0, Math.min(width / 4, 2.2, width / 2 - BUS / 2 - .15)))
 }
 
 /** Where a stop stands: the point of the kerb or platform edge, and the direction it faces, in radians from the north. */

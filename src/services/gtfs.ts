@@ -13,7 +13,9 @@ import type {
   TripStop,
 } from '../types/transit'
 
+import busPaths from '../constants/busPaths.json'
 import tramRailPaths from '../constants/tramRailPaths.json'
+import { followStreets } from '../utils/busPaths'
 import { readable } from '../utils/color'
 import { unpackNetwork } from '../utils/networkPack'
 import { serviceDay } from '../utils/timetable'
@@ -357,7 +359,7 @@ function parseShapes(csv: string, shapeRouteIds: Map<string, string>): Shape[] {
       const sortedPoints = points.sort((a, b) => a.sequence - b.sequence).map(({ lat, lng }) => ({ lat, lng }))
       const routeId = shapeRouteIds.get(id) ?? ''
       const rails = findRailPath(routeId, sortedPoints, mappedRailPaths)
-      const geometry = rails ?? sortedPoints
+      const geometry = rails ?? followStreets(sortedPoints, busPaths)
 
       return {
         id,

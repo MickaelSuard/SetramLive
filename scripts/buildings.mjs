@@ -75,7 +75,66 @@ for (const { p } of JSON.parse(readFileSync(traces, 'utf8'))) for (let i = 1; i 
   if (l) for (let k = 0; k <= n; k++) street.add(a[0] + (c[0] - a[0]) * k / n, a[1] + (c[1] - a[1]) * k / n, { x: a[0] + (c[0] - a[0]) * k / n, y: a[1] + (c[1] - a[1]) * k / n, angle: Math.atan2(c[1] - a[1], c[0] - a[0]) })
 }
 
-const cells = new Map(), stats = { pitched: 0, flat: 0, blind: 0, edges: 0 }
+// A house over a street is cut in two or three: what stands on the ground, and what is carried above the way through.
+const passages = existsSync(`${work}/osm.json`) ? (JSON.parse(readFileSync(`${work}/osm.json`, 'utf8')).passages ?? []).map((way) => ({ ...way, line: way.points.map(([lat, lng]) => flat([lng, lat])) })) : []
+const within = (ring, [x, y]) => ring.reduce((is, a, i) => { const c = ring[(i + 1) % ring.length]; return a[1] > y !== c[1] > y && x < (c[0] - a[0]) * (y - a[1]) / (c[1] - a[1]) + a[0] ? !is : is }, false)
+const along = (line) => line.slice(1).flatMap((c, i) => { const a = line[i], n = Math.max(1, Math.ceil(Math.hypot(c[0] - a[0], c[1] - a[1]))); return Array.from({ length: n }, (_, k) => [a[0] + (c[0] - a[0]) * (k + .5) / n, a[1] + (c[1] - a[1]) * (k + .5) / n]) })
+// On the basemap only, in the way of buses: a footbridge drawn down to the ground by the Médiathèque, and a hut by the Hôpital.
+const spots = [{ lat: 48.004319, lng: .192547 }, { lat: 48.013205, lng: .17468 }], HALF = { tram: 1.9, road: 3.4, foot: 1.2 }
+for (const way of passages) {
+  way.steps = along(way.line)
+  const [a, c] = [way.line[0], way.line.at(-1)], l = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1
+  way.dir = [(c[0] - a[0]) / l, (c[1] - a[1]) / l]
+  way.half = way.kind === 'road' ? Math.max(way.width, way.lanes * 3.2, 5) / 2 + .6 : HALF[way.kind]
+  way.driven = way.kind !== 'foot' && way.steps.some(([x, y]) => street.around(x, y).some((s) => Math.hypot(s.x - x, s.y - y) < 9 && Math.abs((s.x - x) * way.dir[1] - (s.y - y) * way.dir[0]) < 2.5 && Math.abs(Math.sin(s.angle - Math.atan2(way.dir[1], way.dir[0]))) < .4))
+}
+/** The part of an outline on one side of a line; its new edge has no windows. */
+function cut(ring, side) {
+  const part = []
+  ring.forEach((a, i) => {
+    const c = ring[(i + 1) % ring.length], da = side(a.p), dc = side(c.p)
+    if (da >= 0) part.push(a)
+    if (da * dc < 0) { const t = da / (da - dc); part.push({ p: [0, 1].map((k) => a.p[k] + (c.p[k] - a.p[k]) * t), blind: da >= 0 || a.blind }) }
+  })
+  return part.filter((a, i) => { const c = part[(i + 1) % part.length]; return Math.hypot(a.p[0] - c.p[0], a.p[1] - c.p[1]) > .05 })
+}
+const size = (ring) => Math.abs(ring.reduce((s, { p: a }, i) => { const c = ring[(i + 1) % ring.length].p; return s + a[0] * c[1] - c[0] * a[1] }, 0) / 2)
+function opened(b) {
+  const under = passages.filter((way) => way.steps.filter((p) => within(b.ring, p)).length > 1.5), main = under.find((way) => way.driven && way.kind === 'tram') ?? under.find((way) => way.driven)
+  if (!main) return [b]
+  const [dx, dy] = main.dir, off = ([x, y]) => (x - main.line[0][0]) * dy - (y - main.line[0][1]) * dx
+  let from = Infinity, to = -Infinity
+  for (const way of under) if (Math.abs(way.dir[0] * dy - way.dir[1] * dx) < .4) for (const p of way.steps) if (within(b.ring, p)) { from = Math.min(from, off(p) - way.half); to = Math.max(to, off(p) + way.half) }
+  const tram = passages.some((way) => way.kind === 'tram' && way.steps.some((p) => main.steps.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 15)))
+  const open = Math.min(tram ? 6.6 : Math.max(4.4, main.high + .4), b.eave - 1.5), ring = b.ring.map((p, i) => ({ p, blind: b.blind[i] }))
+  // Surveys disagree on where the middle of a small street is.
+  if (!tram) { from -= .7; to += .7 }
+  // A narrow remainder is a row of posts, not a wall.
+  const middle = main.steps.filter((p) => within(b.ring, p)), [mx, my] = middle[middle.length >> 1]
+  spots.push({ lat: Number((O.lat + my / KY).toFixed(6)), lng: Number((O.lng + mx / KX).toFixed(6)) })
+  const step = ([x, y]) => x * dx + y * dy, posts = [], left = (side) => {
+    const part = cut(ring, side), steps = part.map(({ p }) => step(p)), low = Math.min(...steps), long = Math.max(...steps) - low
+    if (part.length > 2 && size(part) / long >= 3) return true
+    if (part.length > 2) for (const share of [.1, .5, .9]) {
+      const at = low + long * share, spots = part.flatMap(({ p: a }, i) => { const c = part[(i + 1) % part.length].p, da = step(a) - at, dc = step(c) - at; return da * dc < 0 ? [off([0, 1].map((k) => a[k] + (c[k] - a[k]) * da / (da - dc)))] : [] })
+      if (Math.max(...spots) - Math.min(...spots) < .9) continue
+      // Back from "along and across" to east and north.
+      const across = (Math.max(...spots) + Math.min(...spots)) / 2 + main.line[0][0] * dy - main.line[0][1] * dx, x = at * dx + across * dy, y = at * dy - across * dx
+      posts.push([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [x + .4 * (u * dx - v * dy), y + .4 * (u * dy + v * dx)]))
+    }
+    return false
+  }
+  if (!left((p) => from - off(p))) from = -Infinity
+  if (!left((p) => off(p) - to)) to = Infinity
+  const parts = [[cut(cut(ring, (p) => Math.min(1e6, off(p) - from)), (p) => Math.min(1e6, to - off(p))), open]]
+  if (Number.isFinite(from)) parts.push([cut(ring, (p) => from - off(p)), 0])
+  if (Number.isFinite(to)) parts.push([cut(ring, (p) => off(p) - to), 0])
+  stats.opened = [...(stats.opened ?? []), `${(O.lat + main.line[0][1] / KY).toFixed(5)},${(O.lng + main.line[0][0] / KX).toFixed(5)} ${main.kind} ${open.toFixed(1)} m ${parts.map(([part]) => Math.round(size(part))).join('+')} m², ${posts.length} poteaux`]
+  return parts.filter(([part]) => part.length > 2 && size(part) > 1).map(([part, open]) => ({ ...b, open, ring: part.map(({ p }) => p), blind: part.map(({ blind }) => blind) }))
+    .concat(posts.map((ring) => ({ ...b, open: 0, ring, blind: ring.map(() => true), eave: open, floors: 1, usage: 3, post: true })))
+}
+
+const overhead = [], cells = new Map(), stats = { pitched: 0, flat: 0, blind: 0, edges: 0 }
 buildings.forEach((b, id) => {
   b.blind = b.ring.map((a, i) => { const c = b.ring[(i + 1) % b.ring.length], x = (a[0] + c[0]) / 2, y = (a[1] + c[1]) / 2; return edges.around(x, y).some((e) => e.id !== id && gap(x, y, e) < .6) })
   stats.blind += b.blind.filter(Boolean).length; stats.edges += b.ring.length
@@ -106,10 +165,14 @@ buildings.forEach((b, id) => {
   if (!feet.length) stats.lost = (stats.lost ?? 0) + 1
   const lat = O.lat + b.at[1] / KY, lng = O.lng + b.at[0] / KX, key = `${Math.floor(lat / CELL.lat)}_${Math.floor(lng / CELL.lng)}`
   if (!cells.has(key)) cells.set(key, [])
-  cells.get(key).push({ ...b, rise, ridge: ((ridge % Math.PI) + Math.PI) % Math.PI, ring: b.ring.map(([x, y]) => ({ lat: O.lat + y / KY, lng: O.lng + x / KX })) })
+  const parts = opened(b)
+  if (parts.length > 1) overhead.push(...parts.map(({ ring, open, eave }) => ({ base: open, top: Math.round(eave * 10) / 10, ring: ring.map(([x, y]) => [Number((O.lng + x / KX).toFixed(6)), Number((O.lat + y / KY).toFixed(6))]) })))
+  for (const part of parts) cells.get(key).push({ ...part, rise: part.post ? 0 : rise, ridge: ((ridge % Math.PI) + Math.PI) % Math.PI, ring: part.ring.map(([x, y]) => ({ lat: O.lat + y / KY, lng: O.lng + x / KX })) })
 })
 rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true })
 let bytes = 0, largest = 0
 for (const [key, list] of cells) { const [i, j] = key.split('_').map(Number), data = encodeBuildings(list, i, j); bytes += data.byteLength; largest = Math.max(largest, data.byteLength); writeFileSync(`${out}/${key}.bin`, data) }
 writeFileSync(`${out}/index.json`, JSON.stringify([...cells.keys()].sort()))
+// The map shows these houses too, with the same way through.
+if (overhead.length) writeFileSync(new URL('../src/constants/passages.json', import.meta.url), JSON.stringify({ spots, parts: overhead }))
 console.log(`${buildings.length} bâtiments, ${cells.size} fichiers, ${(bytes / 1e6).toFixed(2)} Mo, plus gros ${Math.round(largest / 1000)} Ko ; matériaux déduits ${guessed}/${buildings.length * 2} ;`, JSON.stringify(stats))

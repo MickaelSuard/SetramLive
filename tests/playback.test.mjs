@@ -124,3 +124,14 @@ test('le compteur donne la vitesse du véhicule à l’écran, même quand il vi
   for (const [real, most, least] of speeds) { if (real > 5) assert.ok(Math.abs(most - real) < 1, `${real} ${most}`); if (real < 1) assert.equal(least, 0) }
   assert.equal(speeds.at(-1)[1], 0)
 })
+test('un tram garé au-delà du bout de sa ligne est montré où il se trouve, puis rejoint ses rails', () => {
+  const rails = { ...shape, mappedRails: true }, tram = (seconds, m, extra) => bus(seconds, m, { route: { type: 'Tram' }, speed: 0, atTerminus: true, ...extra })
+  let timeline = receive(undefined, tram(0, -80), rails)
+  assert.equal(Math.round(metres(drawnVehicle(timeline))), -80)
+  timeline = receive(timeline, tram(40, 20, { speed: 10 }), rails)
+  timeline.playhead = 1_040_000
+  assert.equal(Math.round(metres(drawnVehicle(timeline))), 20)
+  // Rolling, or in the middle of the line, such a fix is an error.
+  assert.equal(receive(undefined, tram(0, -80, { speed: 20 }), rails), undefined)
+  assert.equal(receive(undefined, tram(0, -80, { atTerminus: false }), rails), undefined)
+})

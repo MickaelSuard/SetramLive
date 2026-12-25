@@ -106,12 +106,13 @@ test('aucun poteau de tram sur les rails ni sur une chaussée', () => {
   assert.ok(masts > 270, String(masts))
 })
 test('chaque quai de tram borde une voie, sans jamais la couvrir', () => {
-  const platforms = Object.values(JSON.parse(readFileSync(new URL('../public/rues/quais.json', import.meta.url)))), tracks = published().flatMap(({ i, j, tracks: list }) => { const metres = cellMetres(i, j); return list.map(({ points }) => ({ i, j, metres, line: points.map(metres) })) })
+  const platforms = Object.values(JSON.parse(readFileSync(new URL('../public/rues/quais.json', import.meta.url)))).filter(([, , , long]) => long), tracks = published().flatMap(({ i, j, tracks: list }) => { const metres = cellMetres(i, j); return list.map(({ points }) => ({ i, j, metres, line: points.map(metres) })) })
   assert.equal(platforms.length, 70)
   for (const [lat, lng, towards, long] of platforms) {
     assert.ok(long >= 24 && long <= 60)
     const off = (reach) => { const p = { lat: lat - Math.cos(towards) * reach / KY, lng: lng - Math.sin(towards) * reach / (KY * Math.cos(lat * Math.PI / 180)) }; return Math.min(...tracks.filter(({ i, j }) => Math.abs(i * CELL.lat - lat) < .021 && Math.abs(j * CELL.lng - lng) < .031).map(({ line, metres }) => closest(line, metres(p)).off)) }
-    assert.ok(Math.abs(off(0) - 1.42) < .25, `${lat},${lng} ${off(0)}`)
+    // Set back where the track bends.
+    assert.ok(off(0) > 1.17 && off(0) < 2.2, `${lat},${lng} ${off(0)}`)
     assert.ok(off(1.2) > 1.3, `${lat},${lng} ${off(1.2)}`)
   }
 })
