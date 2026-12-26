@@ -29,9 +29,9 @@ export function NearHead({ place, onClose }: { place: MyPlace; onClose: () => vo
 
 type NearSheetProps = { place: MyPlace; network?: StaticNetwork; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectStop: (stopId: string) => void }
 
-export function NearSheet({ place: { position, trouble, retry }, network, live, now, onSelectStop }: NearSheetProps) {
-  const around = useMemo(() => network && position ? stopsAround(network, position) : undefined, [network, position])
-  if (!position) return trouble ? (
+export function NearSheet({ place: { anchor, trouble, retry }, network, live, now, onSelectStop }: NearSheetProps) {
+  const around = useMemo(() => network && anchor ? stopsAround(network, anchor) : undefined, [network, anchor])
+  if (!anchor) return trouble ? (
     <div className="empty near-trouble" role="status">
       <p>{trouble === 'denied' ? 'La position est bloquée pour ce site. Autorise-la dans les réglages de ton navigateur, puis réessaie.' : 'Ton appareil n’arrive pas à donner sa position.'}</p>
       <button type="button" className="cab-entry" onClick={retry}>Réessayer</button>

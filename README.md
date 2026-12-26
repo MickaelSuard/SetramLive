@@ -14,7 +14,8 @@ Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les 
 - L’allure et les temps d’arrêt (`src/constants/pace.json`) sont appris sur du trafic enregistré, par `scripts/pace.mjs`. Là où personne n’est passé, l’allure vient des horaires.
 - Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « en pause au terminus », pas « signal perdu ».
 - **Mes arrêts** : l’étoile sur la fiche d’un arrêt le garde en tête du volet, avec ses trois prochains départs. La liste reste dans le navigateur et retrouve un arrêt par son nom si l’exploitant change ses numéros.
-- **Autour de moi** : arrêts à moins de 1,5 km, distance et prochains départs, avec la position sur la carte. La position n’est demandée que pendant l’usage et ne quitte pas l’appareil.
+- **Autour de moi** : arrêts à moins de 1,5 km, distance et prochains départs.
+- Point bleu à la position du visiteur, toujours affiché. L’autorisation est demandée à l’ouverture ; après un refus, elle ne l’est plus tant qu’on n’ouvre pas « Autour de moi ». La position ne quitte pas l’appareil.
 - Le véhicule dont la fiche ou la cabine est ouverte est gardé 20 minutes sans nouvelles : un tram se tait de 6 à 11 minutes pendant sa pause au terminus.
 - Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
 - Sur téléphone, un volet à trois hauteurs remplace le panneau latéral. Le bouton retour ferme les fiches une à une avant de quitter le site.

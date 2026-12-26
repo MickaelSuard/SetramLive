@@ -93,7 +93,7 @@ function App() {
   const mapProps = {
     playback, network, vehicles: mapVehicles, allVehicles: realtimeState.vehicles, selectedVehicleId, selectedRouteId, selectedStopId,
     showStops, showRoutes, loading: networkState.status === 'loading' || realtimeState.status === 'loading', networkError: networkState.error,
-    onSelectVehicle: selectVehicle, onSelectStop: selectStop, onClear: clear, following, onPauseFollow: pauseFollow, me: opened.some(({ kind }) => kind === 'near') ? place.position : undefined, centred: near, onNear: openNear,
+    onSelectVehicle: selectVehicle, onSelectStop: selectStop, onClear: clear, following, onPauseFollow: pauseFollow, me: place.position, centred: near, onNear: openNear,
   }
   const pickLine = (routeId: string | null) => { setSelectedRouteId(routeId); setFleetFilter('all'); clear() }
 

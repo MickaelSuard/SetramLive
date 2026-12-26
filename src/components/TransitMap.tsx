@@ -1,7 +1,7 @@
-import { canvas, latLngBounds } from 'leaflet'
+import { canvas, divIcon, latLngBounds } from 'leaflet'
 import type { LatLngBounds, Map as LeafletMap } from 'leaflet'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Circle, CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { Circle, MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
@@ -34,7 +34,7 @@ export type TransitMapProps = {
   onClear: () => void
   following: boolean
   onPauseFollow: () => void
-  /** Where the visitor is, while they look for stops around them; the map goes there when `centred`. */
+  /** Where the visitor is; the map goes there when `centred`. */
   me?: Place
   centred: boolean
   onNear: () => void
@@ -46,6 +46,8 @@ type Viewport = {
 }
 
 const STOP_DETAIL_ZOOM = 16
+/** Above the vehicles, which would hide it in the town centre. */
+const ME_ICON = divIcon({ className: 'me-dot', iconSize: [22, 22] })
 
 export function TransitMap({
   playback,
@@ -328,7 +330,7 @@ function MyPlaceLayer({ me, centred }: { me: Place; centred: boolean }) {
   return (
     <>
       {me.accuracy > 30 && <Circle center={[me.lat, me.lng]} radius={Math.min(me.accuracy, WALK_M)} pathOptions={{ stroke: false, fillColor: '#1a66d9', fillOpacity: .12 }} interactive={false} />}
-      <CircleMarker center={[me.lat, me.lng]} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#1a66d9', fillOpacity: 1 }} interactive={false} />
+      <Marker position={[me.lat, me.lng]} icon={ME_ICON} zIndexOffset={10_000} interactive={false} keyboard={false} />
     </>
   )
 }

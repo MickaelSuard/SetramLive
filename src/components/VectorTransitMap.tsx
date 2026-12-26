@@ -576,9 +576,6 @@ function addLayers(map: GLMap) {
     'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, .7],
     'text-max-width': 9, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1],
   }, paint: { 'text-color': '#27382f', 'text-halo-color': '#fff', 'text-halo-width': 1.6 } })
-  map.addLayer({ id: ME_LAYER, type: 'circle', source: ME_LAYER, filter: ['==', ['geometry-type'], 'Point'], paint: {
-    'circle-radius': 8, 'circle-color': '#1a66d9', 'circle-stroke-width': 3, 'circle-stroke-color': '#fff',
-  } })
   map.addLayer({ id: VEHICLE_MODELS, type: 'fill-extrusion', minzoom: vehicleZoomRanges(true).volumeMin, source: VEHICLE_MODELS,
     layout: { visibility: 'none' }, paint: {
       'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'height'],
@@ -598,6 +595,10 @@ function addLayers(map: GLMap) {
     visibility: 'none', 'text-field': ['get', 'route'], 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
     'text-offset': [0, 1.9], 'text-pitch-alignment': 'viewport', 'text-rotation-alignment': 'viewport',
   }, paint: { 'text-color': '#172b43', 'text-halo-color': '#fff', 'text-halo-width': 1.5 } })
+  // Above the vehicles, which would hide it in the town centre.
+  map.addLayer({ id: ME_LAYER, type: 'circle', source: ME_LAYER, filter: ['==', ['geometry-type'], 'Point'], paint: {
+    'circle-radius': 8, 'circle-color': '#1a66d9', 'circle-stroke-width': 3, 'circle-stroke-color': '#fff',
+  } })
 }
 
 function fit(map: GLMap, points: LatLng[]) {

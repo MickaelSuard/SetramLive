@@ -288,6 +288,7 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 .leaflet-container { background: #e0f2fe; font-family: inherit; }
 .leaflet-control-attribution { border-radius: 4px 0 0; font-size: 10px; color: #2b3c53; }
 .setram-stop-icon, .setram-vehicle-icon { background: transparent; border: 0; }
+.me-dot { border: 3px solid #fff; border-radius: 50%; background: #1a66d9; box-shadow: 0 1px 3px #0006; }
 .setram-stop-icon { display: grid; place-items: center; }
 .setram-stop-dot { display: block; width: 12px; height: 12px; border: 2px solid #fff; border-radius: 50%; background: #dc2626; box-shadow: 0 1px 4px #0007; }
 .setram-stop-dot--detailed { width: 16px; height: 16px; }
