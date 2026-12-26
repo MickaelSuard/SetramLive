@@ -1,13 +1,19 @@
 import type { LatLng, Shape, Vehicle } from '../types/transit'
-import { confirmedSegment, interpolateVehicle, matchTramFix, pathLeadingTo, playbackExpired, tramFallbackBearing } from './vehicle.ts'
+import { stopBeside, whereNow } from './course.ts'
+import type { Course } from './course'
+import { confirmedSegment, interpolateVehicle, matchTramFix, offsetOnRoute, pathBetweenVehiclePoints, placeOnRoute, playbackExpired, tramFallbackBearing } from './vehicle.ts'
 import type { VehiclePosition } from './vehicle'
 
 /**
- * Vehicles are drawn where they were this long ago. Fixes arrive 10 to 20 s apart: by then the next one is
- * nearly always known, so movement is replayed between two confirmed points instead of waiting or guessing.
+ * Vehicles are drawn where they should be now. A fix is some 10 s old when it arrives and the next one comes 10 to 20 s
+ * later: in between, the vehicle goes on along its route at the usual pace of the place, then blends into the next fix.
  */
-export const DISPLAY_DELAY_MS = 30_000
 const MOVING_KMH = 3
+/** Without news for longer than this, it waits where it is supposed to be. */
+const HORIZON_S = 45
+/** Further than this from where it should be, it is put there at once. */
+const JUMP_M = 350
+const SHIFT_MS = 1_500
 
 type Fix = {
   /** On the feed's clock, in ms. */
@@ -15,17 +21,26 @@ type Fix = {
   vehicle: Vehicle
   position: VehiclePosition & Pick<Vehicle, 'timestamp'>
   onRails: boolean
-  /** Way from the previous fix; a straight line when absent. */
-  path?: (progress: number) => VehiclePosition
-  /** Too far from the previous fix to be drawn as a journey. */
-  jump?: boolean
+  /** Metres along the course; unknown away from it. */
+  along?: number
+  /** Since when it has been standing there. */
+  still?: number
 }
 export type Timeline = {
   vehicle: Vehicle
   shapeId?: string
-  fixes: Fix[]
-  playhead: number
+  /** The last fix that made sense. */
+  fix: Fix
   lastReceived: number
+  course?: Course
+  /** On its course. */
+  ride?: { at: number; speed: number; stop?: number; ahead: number }
+  /** Off its course, where nothing can be foreseen: on its way to the last fix. */
+  glide?: { from: VehiclePosition; start: number; end: number; now: number; path?: (progress: number) => VehiclePosition }
+  /** Distance left to blend in after joining a course, in degrees. */
+  shift?: LatLng
+  /** Changes when the vehicle is put elsewhere at once: its trail no longer holds. */
+  jumps: number
   /** Runs against its announced trip, as trams do around a terminus until the feed switches to the next trip. */
   reversed?: boolean
   /** Distance to the last accepted fix of the one rejected since. */
@@ -41,44 +56,100 @@ function backwards(points: LatLng[]) {
 function metresBetween(a: LatLng, b: LatLng) {
   return Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos(a.lat * Math.PI / 180)) * 111_320
 }
+const isTram = (vehicle: Vehicle) => vehicle.route?.type === 'Tram'
+
+/** How far along its course a fix is. A route may pass twice by the same place: go by the last fix, else by the next stop. */
+function alongCourse(course: Course, fix: Fix, last?: Fix) {
+  const { position, vehicle } = fix, limit = fix.onRails ? 3 : 35
+  if (last?.along !== undefined) {
+    const found = offsetOnRoute(course.points, position, limit, [last.along - 40, last.along + (fix.time - last.time) / 1000 * 22 + 60])
+    if (found) return Math.max(last.along, found.offset)
+  }
+  const next = vehicle.upcomingStops?.[0], index = next ? course.stops.findIndex(({ index }) => course.calls[index]?.sequence === next.sequence) : -1
+  const near = index < 0 ? undefined : offsetOnRoute(course.points, position, limit, [(course.stops[index - 1]?.at ?? 0) - 60, course.stops[index].at + 60])
+  const found = near ?? offsetOnRoute(course.points, position, limit)
+  if (!found) return undefined
+  // Heading the other way, it is not on this trip yet.
+  const heading = placeOnRoute(course.points, found.offset).bearing ?? 0
+  return (vehicle.speed ?? 0) > MOVING_KMH && vehicle.bearing !== undefined && Math.cos((vehicle.bearing - heading) * Math.PI / 180) < -.5 ? undefined : found.offset
+}
+
+/** Where the vehicle should be at that time, from its last fix. */
+function due({ course, fix }: Timeline, now: number) {
+  const seconds = Math.max(0, Math.min(HORIZON_S, (now - fix.time) / 1000))
+  return whereNow(course!, fix.along!, seconds, isTram(fix.vehicle), fix.still === undefined ? undefined : (fix.time - fix.still) / 1000)
+}
+
+function placed({ course, ride, glide, shift, fix }: Timeline): VehiclePosition {
+  if (ride && course) {
+    const place = placeOnRoute(course.points, ride.at)
+    return shift ? { ...place, lat: place.lat + shift.lat, lng: place.lng + shift.lng } : place
+  }
+  if (!glide) return fix.position
+  const progress = glide.end > glide.start ? Math.max(0, Math.min(1, (glide.now - glide.start) / (glide.end - glide.start))) : 1
+  return glide.path?.(progress) ?? interpolateVehicle(glide.from, fix.position, progress)
+}
+
+/** Sets the vehicle off from where it is drawn towards what the new fix tells. */
+function headFor(timeline: Timeline, now: number, before?: Timeline, way?: LatLng[]): Timeline {
+  const { course, fix } = timeline, drawn = before && placed(before)
+  if (course && fix.along !== undefined) {
+    if (before?.ride && before.course?.points === course.points) return { ...timeline, ride: before.ride, glide: undefined }
+    const aim = due(timeline, now), later = { at: Math.min(course.total, aim.at + 1) }
+    let ride = { at: aim.at, speed: aim.stop === undefined ? due(timeline, now + 1000).at - aim.at : 0, stop: aim.stop, ahead: 0 }
+    if (!drawn) return { ...timeline, ride, glide: undefined, shift: undefined }
+    const joined = offsetOnRoute(course.points, drawn, 60, [Math.max(0, aim.at - JUMP_M), later.at + 60])
+    if (joined) ride = { ...ride, at: joined.offset, speed: before.ride?.speed ?? ride.speed }
+    const place = placeOnRoute(course.points, ride.at)
+    return joined ? { ...timeline, ride, glide: undefined, shift: { lat: drawn.lat - place.lat, lng: drawn.lng - place.lng } }
+      : { ...timeline, ride, glide: undefined, shift: undefined, jumps: timeline.jumps + 1 }
+  }
+  const rest = { ...timeline, ride: undefined, shift: undefined }
+  if (!drawn) return { ...rest, glide: undefined }
+  const metres = metresBetween(drawn, fix.position)
+  if (metres > 500) return { ...rest, glide: undefined, jumps: timeline.jumps + 1 }
+  // As long as the way took, so that it is still moving when the next fix comes.
+  const seconds = Math.max(metres / 18, Math.min(20, Math.max(5, (fix.time - before.fix.time) / 1000)))
+  const path = way && pathBetweenVehiclePoints(way, drawn, fix.position, { rail: isTram(fix.vehicle) })
+  return { ...rest, glide: { from: { lat: drawn.lat, lng: drawn.lng, bearing: drawn.bearing }, start: now, end: now + seconds * 1000, now, path } }
+}
 
 /** Adds the fix just received. Returns the same history when it brings nothing, `undefined` when it cannot be placed yet. */
-export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: number, shapeId?: string, geometry?: Shape): Timeline | undefined {
+export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: number, shapeId?: string, geometry?: Shape, course?: Course): Timeline | undefined {
   const time = vehicle.timestamp === undefined ? now : vehicle.timestamp * 1000
-  const last = old?.fixes.at(-1)
+  const last = old?.fix
   if (old && last && time <= old.lastReceived) {
     // Same fix again, possibly with the line and destination that had not loaded yet.
-    const fixes = time === last.time ? [...old.fixes.slice(0, -1), { ...last, vehicle }] : old.fixes
-    return { ...old, vehicle, fixes }
+    if (time !== last.time) return { ...old, vehicle }
+    const same: Timeline = { ...old, vehicle, shapeId, course, fix: { ...last, vehicle } }
+    if (!course || old.course?.points === course.points || old.reversed) return course === old.course ? same : { ...same, course: old.reversed ? undefined : course }
+    same.fix.along = alongCourse(course, same.fix)
+    return same.fix.along === undefined ? { ...same, course: old.course } : headFor(same, now, old)
   }
-  const rail = vehicle.route?.type === 'Tram'
-  const shape = geometry?.points
-  const rails = rail && geometry?.mappedRails ? shape : undefined
+  const rail = isTram(vehicle), shape = geometry?.points, rails = rail && geometry?.mappedRails ? shape : undefined
+  const settle = (next: Timeline, before?: Timeline, way?: LatLng[]) => {
+    const { fix } = next, sameTrip = last && last.vehicle.tripId === vehicle.tripId
+    if (next.course) fix.along = alongCourse(next.course, fix, sameTrip && !next.reversed ? last : undefined)
+    if ((vehicle.speed ?? 0) <= MOVING_KMH) fix.still = last?.still !== undefined && metresBetween(last.position, fix.position) < 12 ? last.still : time
+    return headFor(next, now, before, way)
+  }
   const begin = (): Timeline | undefined => {
     const match = rails && matchTramFix(rails, vehicle)
     // Trams turn round on tracks beyond the end of their trip: standing there, they are where they say.
     if (rails && !match && !(vehicle.atTerminus && (vehicle.speed ?? 0) <= MOVING_KMH)) return undefined
-    const first: Fix = { time, vehicle, position: match ?? vehicle, onRails: Boolean(match) }
-    // Nothing is known yet of the half minute before: let the vehicle drive up to this fix along its route, so that it
-    // moves at once, and at the right moment, instead of waiting there for the next one.
-    const due = Math.max(now, time) - DISPLAY_DELAY_MS
-    const path = shape && time > due && (vehicle.speed ?? 0) > MOVING_KMH
-      ? pathLeadingTo(shape, first.position, vehicle.speed! / 3.6 * (time - due) / 1000, rail, vehicle.bearing) : undefined
-    return path ? { vehicle, shapeId, lastReceived: time, playhead: due, fixes: [{ ...first, time: due, position: path(0) }, { ...first, path }] }
-      : { vehicle, shapeId, lastReceived: time, playhead: time, fixes: [first] }
+    return settle({ vehicle, shapeId, lastReceived: time, course, jumps: (old?.jumps ?? -1) + 1, fix: { time, vehicle, position: match ?? vehicle, onRails: Boolean(match) } })
   }
   if (!old || !last) return begin()
 
   const expired = playbackExpired(last.position, old.lastReceived / 1000, vehicle)
-  if (expired && time - old.lastReceived > 45_000) return begin()
+  if (expired && time - old.lastReceived > 45_000 && metresBetween(placed(old), vehicle) > JUMP_M) return begin()
   const sameTrip = last.vehicle.tripId === vehicle.tripId
-  const next: Timeline = { ...old, vehicle, shapeId, lastReceived: time, strayed: undefined, reversed: sameTrip && old.reversed }
+  const next: Timeline = { ...old, vehicle, lastReceived: time, strayed: undefined, reversed: sameTrip && old.reversed }
   const previous = sameTrip && last.onRails && old.shapeId === shapeId && !expired ? last.position : undefined
   let way = shape && next.reversed ? backwards(shape) : shape
   let match = rails && way && matchTramFix(way, vehicle, previous)
   if (rails && way && !match) {
-    // A rejected fix leaves a longer stretch to replay between its neighbours. Two in a row, each further
-    // back along the rails, are not noise: the tram is running the other way.
+    // Two rejected fixes in a row, each further back along the rails, are not noise: the tram is running the other way.
     const strayed = metresBetween(vehicle, last.position)
     const opposite = way === shape ? backwards(rails) : rails
     if (previous && old.strayed !== undefined && strayed > old.strayed + 10) match = matchTramFix(opposite, vehicle, previous)
@@ -87,66 +158,63 @@ export function receiveFix(old: Timeline | undefined, vehicle: Vehicle, now: num
     next.reversed = !next.reversed
   }
   const position = match ?? vehicle
-  if (expired) return { ...next, fixes: [...old.fixes, { time, vehicle, position, onRails: Boolean(match), jump: true }] }
-  const segment = confirmedSegment(last.position, position, sameTrip ? way : undefined, rail)
+  const segment = expired ? {} : confirmedSegment(last.position, position, sameTrip ? way : undefined, rail)
   if (!segment) return next
-  // Held at its last fix for want of news, as during a wait at a terminus: it leaves from there when it is due, at
-  // 60 km/h at most, rather than dragging the whole wait behind it.
-  if (old.playhead >= last.time) {
-    const leaving = Math.min(now - DISPLAY_DELAY_MS, time - metresBetween(position, last.position) * 60)
-    if (leaving > last.time) {
-      next.playhead = leaving
-      old = { ...old, fixes: [...old.fixes.slice(0, -1), { ...last, time: leaving }] }
-    }
-  }
-  if (segment.stay) {
-    const held = last.path?.(1)
-    return { ...next, fixes: [...old.fixes, { ...last, time, vehicle, position: { ...last.position, timestamp: vehicle.timestamp }, path: held && (() => held), jump: false }] }
-  }
+  Object.assign(next, { shapeId, course: next.reversed ? undefined : course })
+  if (segment.stay) return settle({ ...next, fix: { ...last, time, vehicle, position: { ...last.position, timestamp: vehicle.timestamp } } }, old, way)
   const bearing = rail && !match && !segment.path ? tramFallbackBearing(last.position, vehicle, last.position.bearing) : position.bearing
-  return { ...next, fixes: [...old.fixes, { time, vehicle, position: { ...position, bearing }, onRails: Boolean(match), path: segment.path }] }
+  return settle({ ...next, fix: { time, vehicle, position: { ...position, bearing }, onRails: Boolean(match) } }, old, way)
 }
 
-/**
- * Moves the playhead towards `target`, never past the last fix. A vehicle first seen standing, or off any known route,
- * starts at that fix and plays slowly until the delay is built up; one that fell behind plays a little faster.
- */
-export function advancePlayhead(timeline: Timeline, target: number, elapsed: number) {
-  const end = timeline.fixes[timeline.fixes.length - 1].time
-  const late = target - timeline.playhead
-  // With hardly anything left to replay, slow down like a vehicle would rather than freeze between two fixes.
-  const ease = Math.max(.1, Math.min(1, (end - timeline.playhead) / 5_000))
-  const rate = Math.max(.5, Math.min(1.5, 1 + late / 20_000)) * ease
-  // Nobody was watching during a long pause: go straight to the right moment.
-  const next = elapsed > 1_500 ? Math.max(timeline.playhead, target) : timeline.playhead + Math.max(0, elapsed) * rate
-  timeline.playhead = Math.min(end, next)
-  while (timeline.fixes.length > 2 && timeline.fixes[1].time <= timeline.playhead) timeline.fixes.shift()
+/** Moves the vehicle on to `now`: like a driver, gently, and never backwards. */
+export function advance(timeline: Timeline, now: number, elapsed: number) {
+  if (timeline.glide) timeline.glide.now = now
+  const { ride, course } = timeline
+  if (!ride || !course) return
+  const aim = due(timeline, now), gap = aim.at - ride.at, seconds = Math.max(0, elapsed) / 1000
+  if (timeline.shift) {
+    const left = Math.exp(-elapsed / SHIFT_MS), { lat, lng } = timeline.shift
+    timeline.shift = Math.hypot(lat, lng) * left < 2e-6 || elapsed > 1_500 ? undefined : { lat: lat * left, lng: lng * left }
+  }
+  // Too far ahead for long: it was held up on the way.
+  ride.ahead = gap < -80 ? ride.ahead + elapsed : 0
+  const far = gap > JUMP_M || ride.ahead > 60_000
+  // Nobody was watching during a long pause either: go straight to the right place.
+  if (far || elapsed > 1_500) {
+    if (far && elapsed <= 1_500) timeline.jumps++
+    Object.assign(ride, { at: elapsed > 1_500 && !far ? Math.max(ride.at, aim.at) : aim.at, speed: 0, stop: aim.stop, ahead: 0 })
+    return
+  }
+  const pace = aim.stop === undefined ? Math.max(0, due(timeline, now + 1000).at - aim.at) : 0, halted = pace < .3
+  // Behind, it catches up; ahead, it slows down until the time comes.
+  let wanted = gap < 0 ? pace * Math.max(0, 1 + gap / 30) : halted ? braking(gap) : Math.min(19, pace + Math.min(gap / 4, Math.sqrt(1.8 * gap)))
+  // It calls at every stop it should not have left yet, and brakes in time.
+  const gate = course.stops.findIndex(({ at }, k) => at >= ride.at - .3 && (aim.stop === k || aim.at < at)), left = gate < 0 ? Infinity : course.stops[gate].at - ride.at
+  // Ahead of a vehicle seen standing just short of its stop, it waits there too.
+  if (gap < 0 && left < 40) wanted = Math.max(wanted, braking(left))
+  wanted = Math.min(wanted, braking(left))
+  ride.speed = Math.max(0, ride.speed + Math.max(-2 * seconds, Math.min(1.4 * seconds, wanted - ride.speed)))
+  const end = Math.min(course.total, ride.at + left, halted && gap >= 0 ? aim.at : Infinity)
+  ride.at = Math.max(ride.at, Math.min(end, ride.at + ride.speed * seconds))
+  if (end - ride.at < .05) ride.speed = 0
+  ride.stop = ride.speed ? undefined : left < .3 ? gate : aim.stop !== undefined && Math.abs(gap) < 3 ? aim.stop : undefined
 }
+/** The speed from which a vehicle can still stop within that distance. */
+const braking = (metres: number) => Math.max(.6, Math.sqrt(2.4 * Math.max(0, metres)))
 
-/** Km/h of the movement on screen. The speed reported with a fix is the one before it leaves: 0 all the way out of a stop. */
-function speedAt(at: (share: number) => LatLng, progress: number, seconds: number) {
-  const second = 1 / Math.max(1, seconds), from = Math.max(0, Math.min(1 - second, progress - second / 2)), to = Math.min(1, from + second)
-  const speed = metresBetween(at(from), at(to)) / (to - from) / seconds * 3.6
-  // A parked vehicle still wanders by a metre or two from one fix to the next.
-  return speed < 2 ? 0 : speed
-}
-
-/** What to draw at the playhead: the position, and the vehicle's state at that moment. */
-export function drawnVehicle({ fixes, playhead, vehicle }: Timeline): Vehicle & VehiclePosition {
-  let index = fixes.length - 1
-  while (index > 0 && fixes[index].time > playhead) index--
-  const from = fixes[index], to = fixes[index + 1]
-  const progress = to ? Math.max(0, (playhead - from.time) / (to.time - from.time)) : 0
-  // Fixes can hold whole vehicles: keep the position only.
-  const at = (share: number): VehiclePosition => !to || to.jump ? { ...(from.path?.(1) ?? from.position) }
-    : to.path?.(share) ?? interpolateVehicle(from.position, to.position, share)
-  const { lat, lng, bearing, alongRoute } = at(progress)
-  const moved = metresBetween({ lat, lng }, from.position)
-  // Line and destination of the trip under way at that moment, once known.
-  const shown = from.vehicle.route && from.vehicle.tripId !== vehicle.tripId ? from.vehicle : vehicle
-  // The next stop at that moment, not the one half a minute later.
-  const upcomingStops = shown === vehicle && from.vehicle.tripId === vehicle.tripId ? from.vehicle.upcomingStops ?? vehicle.upcomingStops : shown.upcomingStops
-  // Alongside a stop, that one; not the next, which the feed already gives.
-  const stopName = from.vehicle.dwelling && from.vehicle.stopName ? from.vehicle.stopName : shown.stopName
-  return { ...shown, upcomingStops, stopName, signalLost: vehicle.signalLost, waiting: vehicle.waiting, dwelling: Boolean(from.vehicle.dwelling && moved < 3), speed: to && !to.jump ? speedAt(at, progress, (to.time - from.time) / 1000) : 0, lat, lng, bearing, alongRoute }
+/** What to draw now: the position, and the vehicle's state there. */
+export function drawnVehicle(timeline: Timeline): Vehicle & VehiclePosition {
+  const { course, ride, glide, fix, vehicle } = timeline, { lat, lng, bearing, alongRoute } = placed(timeline)
+  const base = { ...vehicle, lat, lng, bearing, alongRoute }
+  if (!ride || !course) {
+    const moving = glide && glide.now < glide.end, metres = glide ? metresBetween(glide.from, fix.position) : 0
+    const speed = moving && metres > 5 ? metres / (glide.end - glide.start) * 3600 : 0
+    return { ...base, dwelling: Boolean(vehicle.dwelling && !speed), speed }
+  }
+  const speed = ride.speed * 3.6 < 2 ? 0 : ride.speed * 3.6
+  if (vehicle.tripId !== fix.vehicle.tripId || !course.calls.length) return { ...base, dwelling: Boolean(vehicle.dwelling && !speed), speed }
+  const stop = speed ? -1 : ride.stop ?? stopBeside(course, ride.at), at = course.stops[stop]
+  const passed = stop >= 0 ? stop : course.stops.findLastIndex((stop) => stop.at <= ride.at)
+  const upcomingStops = course.calls.slice((course.stops[passed]?.index ?? -1) + 1)
+  return { ...base, upcomingStops, stopName: at ? course.calls[at.index].name : upcomingStops[0]?.name ?? vehicle.stopName, dwelling: Boolean(at && !vehicle.signalLost), speed }
 }

@@ -52,7 +52,7 @@ function App() {
   const selection = opened.at(-1)
   const selectedVehicleId = selection?.kind === 'vehicle' ? selection.id : null
   const selectedStopId = selection?.kind === 'stop' ? selection.id : null
-  // Sheets and list speak of the moment the map shows, half a minute behind the feed.
+  // Sheets and list speak of the vehicles as the map shows them.
   const selectedVehicle = selectedVehicleId ? shown.find(({ id }) => id === selectedVehicleId) : undefined
   const cab = Boolean(selectedVehicle && drivenId === selectedVehicleId && !useFallbackMap)
   const racing = selection?.kind === 'race'

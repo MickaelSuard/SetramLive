@@ -1,137 +1,136 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { advancePlayhead, DISPLAY_DELAY_MS, drawnVehicle, receiveFix } from '../src/utils/playback.ts'
+import { advance, drawnVehicle, receiveFix } from '../src/utils/playback.ts'
+import { layCourse, layStops, whereNow } from '../src/utils/course.ts'
+import { NO_PACE, readPace } from '../src/utils/pace.ts'
 import { feedNow, observeFeed } from '../src/utils/feedClock.ts'
 
-const shape = { id: 's', routeId: '5', points: [{ lat: 48, lng: .2 }, { lat: 48.05, lng: .2 }] }
+const line = (metres) => ({ lat: 48 + metres / 111_320, lng: .2 })
+const shape = { id: 's', routeId: '5', points: [line(0), line(5566)] }
+const names = ['Départ', 'Gare', 'Préfecture', 'Terminus'], calls = names.map((name, i) => ({ stopId: name, stationId: name, sequence: i + 1, name }))
+/** Stops at 0, 1000, 2000 and 5566 m, 7 m/s in between, 10 s at each. */
+const network = { stopsById: Object.fromEntries([0, 1000, 2000, 5566].map((m, i) => [names[i], line(m)])), tripStopsByTripId: { t: calls }, tripsById: { t: { id: 't' } }, timetable: { times: [], services: {} } }
+const pace = { at: () => 1 / 7, stay: () => 10 }
+const free = layCourse(shape.points, false, pace), withStops = layCourse(shape.points, false, pace, network, 't')
 const metres = vehicle => (vehicle.lat - 48) * 111_320
-const bus = (seconds, m, extra = {}) => ({ id: '1', label: '1', tripId: 't', route: { type: 'Bus' }, lat: 48 + m / 111_320, lng: .2, bearing: 0, speed: 25, timestamp: 1000 + seconds, ...extra })
-const receive = (timeline, vehicle, geometry = shape) => receiveFix(timeline, vehicle, 0, 's', geometry)
-/** Plays `seconds` of display; fixes arrive when the feed clock reaches them. */
-function play(fixes, from, seconds, delay = DISPLAY_DELAY_MS) {
-  let timeline; const drawn = []; const queue = [...fixes]
+const bus = (seconds, m, extra = {}) => ({ id: '1', label: '1', tripId: 't', route: { type: 'Bus' }, ...line(m), bearing: 0, speed: 25, timestamp: 1000 + seconds, ...extra })
+/** `AGE` seconds pass between a fix and its arrival, as with the real feed. */
+const AGE = 10
+function play(fixes, seconds, { course = free, geometry = shape, from = 0 } = {}) {
+  let timeline; const drawn = [], queue = [...fixes]
   for (let ms = from * 1000; ms < (from + seconds) * 1000; ms += 50) {
-    while (queue.length && queue[0].timestamp * 1000 <= 1_000_000 + ms) timeline = receiveFix(timeline, queue.shift(), 1_000_000 + ms, 's', shape)
+    while (queue.length && queue[0].timestamp + AGE <= 1000 + ms / 1000) timeline = receiveFix(timeline, queue.shift(), 1_000_000 + ms, 's', geometry, course)
     if (!timeline) continue
-    advancePlayhead(timeline, 1_000_000 + ms - delay, 50)
-    if (ms % 1000 === 0) drawn.push({ at: ms / 1000, m: metres(drawnVehicle(timeline)) })
+    advance(timeline, 1_000_000 + ms, 50)
+    if (ms % 1000 === 0) { const vehicle = drawnVehicle(timeline); drawn.push({ at: ms / 1000, m: metres(vehicle), vehicle, jumps: timeline.jumps }) }
   }
   return drawn
 }
 const steady = Array.from({ length: 30 }, (_, i) => bus(i * 10, i * 70))
+const forward = drawn => drawn.slice(1).every(({ m }, i) => m >= drawn[i].m - .01)
 
-test('en régime établi, le véhicule roule sans pause, 30 s derrière', () => {
-  const drawn = play(steady, 0, 280).filter(({ at }) => at > 200)
-  for (const { at, m } of drawn) assert.ok(Math.abs(m - (at - 30) * 7) < 12, `${at} s : ${m} m`)
-  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5, 'aucun arrêt'))
+test('le véhicule est dessiné là où il est maintenant, sans décalage', () => {
+  for (const { at, m } of play(steady, 280)) assert.ok(Math.abs(m - at * 7) < 3, `${at} s : ${m} m`)
 })
-test('à l’ouverture, le véhicule roule dès la première seconde, déjà 30 s derrière', () => {
-  const drawn = play(steady.slice(6).map(fix => ({ ...fix, speed: 25.2 })), 60, 120)
-  for (const { at, m } of drawn) assert.ok(Math.abs(m - (at - 30) * 7) < 3, `${at} s : ${m} m`)
-  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5, `arrêté à ${drawn[i].at} s`))
+test('à l’ouverture, il roule dès la première seconde', () => {
+  const drawn = play(steady.slice(6), 60, { from: 70 })
+  assert.ok(Math.abs(drawn[0].m - 490) < 5)
+  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5))
 })
-test('à l’ouverture, un véhicule arrêté ou sans tracé connu attend sur son relevé, sans mouvement inventé', () => {
-  for (const [fix, geometry] of [[bus(0, 700, { speed: 0 }), shape], [bus(0, 700), undefined], [bus(0, 700, { lng: .21 }), shape]]) {
-    const timeline = receiveFix(undefined, fix, 1_008_000, 's', geometry)
-    assert.equal(timeline.fixes.length, 1)
-    advancePlayhead(timeline, 978_000, 50)
-    assert.equal(Math.round(metres(drawnVehicle(timeline))), 700)
+test('un relevé manquant ou aberrant ne se voit pas', () => {
+  for (const fixes of [steady.filter((_, i) => i !== 15), steady.map((fix, i) => i === 15 ? bus(150, 4000) : fix)])
+    for (const { at, m, jumps } of play(fixes, 280)) { assert.ok(Math.abs(m - at * 7) < 5, `${at} s : ${m} m`); assert.equal(jumps, 0) }
+})
+test('plus lent ou plus rapide que prévu, il se recale sans reculer, sans saut ni à-coup', () => {
+  for (const speed of [3, 11]) {
+    const drawn = play(Array.from({ length: 30 }, (_, i) => bus(i * 10, i * 10 * speed)), 290)
+    assert.ok(forward(drawn)); assert.equal(drawn.at(-1).jumps, 0)
+    drawn.slice(2).forEach(({ m }, i) => assert.ok(Math.abs(m - 2 * drawn[i + 1].m + drawn[i].m) < 2.5, 'à-coup'))
+    for (const { at, m } of drawn.slice(60)) assert.ok(Math.abs(m - at * speed) < 90, `${speed} m/s, ${at} s : ${m - at * speed} m`)
   }
 })
-test('à l’ouverture, le trajet reconstitué ne part pas avant le début de la ligne et finit sur le relevé', () => {
-  const timeline = receiveFix(undefined, bus(0, 40), 1_008_000, 's', shape), seen = []
-  for (let ms = 0; ms < 60_000; ms += 50) { advancePlayhead(timeline, 978_000 + ms, 50); seen.push(metres(drawnVehicle(timeline))) }
-  assert.ok(Math.abs(seen[0]) < 1); assert.ok(Math.abs(seen.at(-1) - 40) < .01)
-  assert.ok(seen.every((m, i) => !i || m >= seen[i - 1] - 1e-6) && Math.max(...seen) < 40.01)
+test('sans nouvelles, il attend au bout de 45 secondes au lieu de rouler dans le vide', () => {
+  const drawn = play(steady.slice(0, 10), 400)
+  assert.ok(Math.abs(drawn.at(-1).m - (630 + 45 * 7)) < 5)
+  assert.equal(drawn.at(-1).vehicle.speed, 0)
 })
-test('à l’ouverture, un tram à contresens de sa course annoncée n’arrive pas du mauvais côté', () => {
-  const rails = { ...shape, mappedRails: true }, tram = bearing => bus(0, 2000, { bearing, route: { type: 'Tram' } })
-  assert.equal(receiveFix(undefined, tram(180), 1_008_000, 's', rails).fixes.length, 1)
-  assert.equal(receiveFix(undefined, tram(0), 1_008_000, 's', rails).fixes.length, 2)
+test('il s’arrête à l’arrêt le temps habituel, puis repart', () => {
+  const drawn = play([bus(0, 850)], 45, { course: withStops }), quay = drawn.filter(({ vehicle }) => vehicle.dwelling)
+  assert.ok(quay.length >= 6 && quay.length <= 14, `${quay.length} s à quai`)
+  for (const { m, vehicle } of quay) { assert.ok(Math.abs(m - 1000) < 4); assert.equal(vehicle.stopName, 'Gare'); assert.equal(vehicle.upcomingStops[0].name, 'Préfecture') }
+  assert.equal(drawn[0].vehicle.upcomingStops[0].name, 'Gare')
 })
-test('un relevé manquant ne se voit pas', () => {
-  const drawn = play(steady.filter((_, i) => i !== 15), 0, 280).filter(({ at }) => at > 150 && at < 220)
-  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5, `arrêté à ${drawn[i].at} s`))
+test('vu à l’arrêt, il y reste d’autant plus longtemps qu’il attend déjà', () => {
+  const at = (seconds, waited) => whereNow(withStops, 1000, seconds, false, waited).at
+  assert.equal(at(7, 0), 1000); assert.ok(at(15, 0) > 1020); assert.equal(at(30, 40), 1000)
+  assert.equal(whereNow(withStops, 0, 45, false, 0).at, 0, 'au départ de la ligne, il ne part que vu parti')
+  assert.equal(whereNow(withStops, 5566, 45, false, 0).at, 5566)
+  assert.equal(whereNow(withStops, 1500, 20, false, 60).at, 1500, 'arrêté entre deux arrêts, il ne repart pas à chaque relevé')
 })
-test('si le flux s’arrête, le véhicule attend au dernier relevé sans le dépasser', () => {
-  const drawn = play(steady.slice(0, 10), 0, 200)
-  assert.equal(Math.round(drawn.at(-1).m), 630)
+test('arrêté pour de bon, il ne dérive pas de relevé en relevé', () => {
+  const fixes = [...steady.slice(0, 15), ...Array.from({ length: 30 }, (_, i) => bus(150 + i * 10, 980 - (i % 2) * 3, { speed: 0 }))], drawn = play(fixes, 430)
+  // It was thought to be leaving: after a minute it goes back to where it is, once and for all.
+  assert.ok(Math.max(...drawn.map(({ m }) => m)) < 1200); assert.equal(Math.round(drawn.at(-1).m), 980); assert.equal(drawn.at(-1).jumps, 1); assert.equal(drawn.at(-1).vehicle.speed, 0)
 })
-test('un relevé GPS aberrant est sauté', () => {
-  const odd = steady.map((fix, i) => i === 15 ? bus(150, 4000) : fix)
-  const drawn = play(odd, 0, 280).filter(({ at }) => at > 150)
-  drawn.slice(1).forEach(({ m }, i) => assert.ok(m - drawn[i].m > 5 && m - drawn[i].m < 12))
+test('après une longue absence, il est remis au bon endroit d’un coup, et son sillage effacé', () => {
+  const drawn = play([bus(0, 0), bus(180, 1500)], 195)
+  assert.ok(Math.abs(drawn.at(-1).m - (1500 + 14 * 7)) < 5); assert.equal(drawn.at(-1).jumps, 1)
 })
-test('après une longue absence, l’histoire repart du nouveau relevé', () => {
-  const timeline = receive(receive(undefined, bus(0, 0)), bus(180, 1500))
-  assert.equal(Math.round(metres(timeline.fixes.at(-1).position)), 1500)
-  assert.ok(metres(drawnVehicle(timeline)) > 1200, 'il arrive sur le nouveau relevé, sans refaire le trajet manqué')
+test('au retour d’un onglet masqué, il est tout de suite au bon endroit', () => {
+  const timeline = receiveFix(undefined, bus(0, 0), 1_010_000, 's', shape, free)
+  advance(timeline, 1_030_000, 20_000)
+  assert.equal(Math.round(metres(drawnVehicle(timeline))), 210)
 })
-test('au retour d’un onglet masqué quelques secondes, on reprend au bon moment sans dépasser', () => {
-  let timeline = receive(receive(undefined, bus(0, 0)), bus(10, 70))
-  advancePlayhead(timeline, 1_006_000, 20_000)
-  assert.equal(Math.round(metres(drawnVehicle(timeline))), 42)
-  advancePlayhead(timeline, 1_060_000, 20_000)
-  assert.equal(Math.round(metres(drawnVehicle(timeline))), 70)
+test('sans tracé connu, il rejoint ses relevés sans rien inventer', () => {
+  const drawn = play(steady.slice(0, 5), 120, { course: null, geometry: null })
+  assert.ok(forward(drawn)); assert.equal(Math.round(drawn.at(-1).m), 280); assert.ok(drawn.every(({ at, m }) => m <= at * 7))
 })
-test('les portes s’ouvrent au moment dessiné, pas 30 s trop tôt', () => {
-  const timeline = [bus(10, 70, { dwelling: true, speed: 0 }), bus(20, 70, { dwelling: true, speed: 0 }), bus(30, 140)].reduce(receive1, receive(undefined, bus(0, 0)))
-  const at = seconds => { timeline.playhead = 1_000_000 + seconds * 1000; return drawnVehicle(timeline).dwelling }
-  assert.deepEqual([at(5), at(12), at(18), at(28)], [false, true, true, false])
-})
-function receive1(timeline, vehicle) { return receive(timeline, vehicle) }
-test('la ligne chargée après coup s’applique au véhicule déjà affiché, sans le déplacer', () => {
-  const before = receiveFix(undefined, bus(0, 0, { route: undefined, tripId: undefined }), 0)
-  const after = receive(before, bus(0, 0))
-  assert.equal(drawnVehicle(after).route.type, 'Bus')
-  assert.equal(after.playhead, before.playhead)
+test('le tracé chargé après coup fait partir le véhicule de là où il est dessiné', () => {
+  const before = receiveFix(undefined, bus(0, 700), 1_010_000), after = receiveFix(before, bus(0, 700), 1_010_000, 's', shape, free)
+  assert.ok(Math.abs(metres(drawnVehicle(after)) - 700) < 1)
+  for (let ms = 0; ms < 12_000; ms += 50) advance(after, 1_010_000 + ms, 50)
+  assert.ok(Math.abs(metres(drawnVehicle(after)) - (700 + 22 * 7)) < 15); assert.equal(after.jumps, 0)
 })
 test('l’heure du flux se cale sur la publication la plus fraîche, même si l’horloge du téléphone est fausse', () => {
   observeFeed(2000, 1_990_000); assert.equal(feedNow(1_990_000), 2_000_000)
   observeFeed(2010, 2_006_000); assert.ok(Math.abs(feedNow(2_006_000) - 2_016_000) < 100, 'une lecture tardive ne recule pas l’heure')
   observeFeed(2020, 3_000_000); assert.equal(feedNow(3_000_000), 2_020_000, 'horloge du téléphone déréglée')
 })
-test('une position qui tremble à l’arrêt ne retarde pas le départ', () => {
-  const fixes = Array.from({ length: 30 }, (_, i) => i < 10 ? bus(i * 10, i * 70) : i < 15 ? bus(i * 10, 700 - (i % 2) * 4 - i / 10, { speed: 0 }) : bus(i * 10, 700 + (i - 14) * 70))
-  const drawn = play(fixes, 0, 290).filter(({ at }) => at > 185)
-  for (const { at, m } of drawn) assert.ok(Math.abs(m - (700 + (at - 30 - 140) * 7)) < 15, `${at} s : ${m} m`)
-})
 test('un tram qui roule à contresens de sa course annoncée est suivi, un relevé isolé en arrière non', () => {
-  const rails = { ...shape, mappedRails: true }, tram = (s, m) => bus(s, m, { route: { type: 'Tram' } })
-  const run = list => list.map(([s, m]) => tram(s, m)).reduce((timeline, fix) => receive(timeline, fix, rails), undefined)
+  const rails = { ...shape, mappedRails: true }, tram = (s, m) => bus(s, m, { route: { type: 'Tram' } }), course = layCourse(shape.points, true, pace)
+  const run = list => play(list.map(([s, m]) => tram(s, m)), 75, { geometry: rails, course })
   const back = run([[0, 2000], [10, 1900], [20, 1800], [30, 1700], [40, 1600]])
-  assert.equal(Math.round(metres(back.fixes.at(-1).position)), 1600)
-  back.playhead = 1_025_000
-  assert.ok(Math.abs(metres(drawnVehicle(back)) - 1750) < 5)
+  assert.equal(Math.round(back.at(-1).m), 1600)
   const noise = run([[0, 2000], [10, 2070], [20, 1990], [30, 2210]])
-  assert.deepEqual(noise.fixes.slice(-3).map(fix => Math.round(metres(fix.position))), [2000, 2070, 2210])
+  assert.ok(forward(noise)); assert.equal(noise.at(-1).jumps, 0)
 })
-test('après deux minutes sans nouvelles au terminus, le départ ne traîne pas l’attente derrière lui', () => {
-  const fixes = [bus(0, 0), ...Array.from({ length: 20 }, (_, i) => bus(130 + i * 10, 20 + i * 70))]
-  const drawn = play(fixes, 0, 300).filter(({ at }) => at > 190)
-  for (const { at, m } of drawn) assert.ok(Math.abs(m - (20 + (at - 160) * 7)) < 30, `${at} s : ${m} m`)
-})
-
-test('le compteur donne la vitesse du véhicule à l’écran, même quand il vient de quitter l’arrêt', () => {
-  // Standing at the stop, then 100 m in 10 s: the fix it leaves from still says 0.
-  const fixes = [bus(0, 0, { speed: 0 }), bus(10, 0.5, { speed: 0 }), bus(20, 100, { speed: 40 }), bus(30, 200, { speed: 0 }), bus(40, 200.6, { speed: 0 })]
-  let timeline
-  for (const fix of fixes) timeline = receiveFix(timeline, fix, 1_000_000 + fix.timestamp - 1000, 's', shape)
-  const speeds = []
-  for (let ms = 0; ms < 41_000; ms += 50) { const before = drawnVehicle(timeline), from = timeline.playhead; advancePlayhead(timeline, 1_000_000 + ms, 50); const after = drawnVehicle(timeline), real = timeline.playhead > from ? Math.abs(metres(after) - metres(before)) / (timeline.playhead - from) * 3600 : 0; speeds.push([real, Math.max(before.speed, after.speed), Math.min(before.speed, after.speed)]) }
-  assert.ok(speeds.some(([real]) => real > 30))
-  // One of the two says how fast it went: the change falls between them when a fix is passed.
-  for (const [real, most, least] of speeds) { if (real > 5) assert.ok(Math.abs(most - real) < 1, `${real} ${most}`); if (real < 1) assert.equal(least, 0) }
-  assert.equal(speeds.at(-1)[1], 0)
+test('le compteur donne la vitesse du véhicule à l’écran', () => {
+  const drawn = play([bus(0, 700, { speed: 0 }), ...Array.from({ length: 6 }, (_, i) => bus(10 + i * 10, 700 + i * 90))], 70, { course: withStops })
+  drawn.slice(1).forEach(({ m, vehicle }, i) => { const real = (m - drawn[i].m) * 3.6; if (real > 8) assert.ok(Math.abs(vehicle.speed - real) < 6, `${real} ${vehicle.speed}`); if (real < .5) assert.ok(vehicle.speed < 6) })
 })
 test('un tram garé au-delà du bout de sa ligne est montré où il se trouve, puis rejoint ses rails', () => {
-  const rails = { ...shape, mappedRails: true }, tram = (seconds, m, extra) => bus(seconds, m, { route: { type: 'Tram' }, speed: 0, atTerminus: true, ...extra })
-  let timeline = receive(undefined, tram(0, -80), rails)
+  const rails = { ...shape, mappedRails: true }, course = layCourse(shape.points, true, pace), tram = (seconds, m, extra) => bus(seconds, m, { route: { type: 'Tram' }, speed: 0, atTerminus: true, ...extra })
+  const receive = (timeline, vehicle) => receiveFix(timeline, vehicle, vehicle.timestamp * 1000 + 10_000, 's', rails, course)
+  let timeline = receive(undefined, tram(0, -80))
   assert.equal(Math.round(metres(drawnVehicle(timeline))), -80)
-  timeline = receive(timeline, tram(40, 20, { speed: 10 }), rails)
-  timeline.playhead = 1_040_000
-  assert.equal(Math.round(metres(drawnVehicle(timeline))), 20)
+  timeline = receive(timeline, tram(40, 20, { speed: 10 }))
+  for (let ms = 0; ms < 15_000; ms += 50) advance(timeline, 1_050_000 + ms, 50)
+  assert.ok(metres(drawnVehicle(timeline)) > 20)
   // Rolling, or in the middle of the line, such a fix is an error.
-  assert.equal(receive(undefined, tram(0, -80, { speed: 20 }), rails), undefined)
-  assert.equal(receive(undefined, tram(0, -80, { atTerminus: false }), rails), undefined)
+  assert.equal(receive(undefined, tram(0, -80, { speed: 20 })), undefined)
+  assert.equal(receive(undefined, tram(0, -80, { atTerminus: false })), undefined)
+})
+test('les arrêts sont posés dans l’ordre, même quand la ligne repasse au même endroit', () => {
+  const loop = [line(0), line(1000), { ...line(1000), lng: .201 }, { ...line(0), lng: .201 }]
+  const [a, b, c] = layStops(loop, [line(500), line(990), { ...line(500), lng: .201 }])
+  assert.ok(Math.abs(a - 500) < 2 && Math.abs(b - 990) < 2 && c > 1500, [a, b, c].join())
+  assert.ok(Number.isNaN(layStops(loop, [line(0), { lat: 48.2, lng: .2 }, line(900)])[1]), 'un arrêt loin de la ligne est laissé de côté')
+})
+test('l’allure d’un lieu dépend du sens et du type ; sans mesure, elle vient de l’horaire', () => {
+  const x = Math.round(.2 * 111_320 * Math.cos(48 * Math.PI / 180) / 20), y = Math.round(48 * 111_320 / 20), known = readPace({ tram: [x, y, 0, 40, 0, 1, 0, 40], bus: [], stays: { Gare: 21 } })
+  assert.ok(Math.abs(known.at(line(5), 0, true) - .2) < 1e-9)
+  assert.equal(known.at(line(5), Math.PI, true), undefined); assert.equal(known.at(line(5), 0, false), undefined); assert.equal(known.stay('Gare'), 21)
+  const timed = { ...network, tripsById: { t: { id: 't', timesAt: 0 } }, timetable: { times: [0, 108, 208, 600], services: {} } }
+  const course = layCourse(shape.points, false, NO_PACE, timed, 't'), run = course.runs[90] - course.runs[60]
+  assert.ok(Math.abs(run / 600 - .092) < .002, `${run / 600}`)
 })

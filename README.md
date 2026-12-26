@@ -10,7 +10,8 @@ Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les 
 - Arrêts, lignes, couleurs, tracés et horaires lus dans le GTFS statique SETRAM. À la première visite, une version compacte livrée avec le site (`public/reseau.bin`, environ 0,2 Mo au lieu de 2,6) s’affiche d’abord ; l’archive officielle est ensuite téléchargée et la remplace si elle a changé.
 - Nouvel essai automatique si le GTFS statique ou le temps réel ne répond pas.
 - Filtre par ligne et par type, fiche et suivi d’un véhicule avec l’heure de passage à chaque arrêt restant.
-- Positions affichées avec 30 secondes de décalage : le mouvement est rejoué entre deux relevés confirmés, sans dépasser la dernière position connue. À l'ouverture, chaque véhicule arrive sur sa première position en suivant sa ligne, d'après la vitesse transmise. Les fiches et la liste décrivent le même instant que la carte ; les heures de passage, elles, sont les plus récentes connues.
+- Positions estimées à l’instant présent, sans décalage : un relevé a déjà une dizaine de secondes quand il arrive et le suivant tarde de 10 à 20 secondes. Entre les deux, le véhicule continue sur sa ligne à l’allure habituelle de l’endroit et s’arrête aux arrêts le temps habituel (`src/utils/course.ts`), puis se recale en douceur sur le relevé suivant, sans jamais reculer. Vu à l’arrêt, il y reste un peu ; à son premier arrêt, il ne part que lorsqu’un relevé le montre parti. Sans nouvelles depuis 45 secondes, il attend. Hors de son tracé, il rejoint simplement ses relevés. Les fiches et la liste décrivent le même instant que la carte.
+- L’allure et les temps d’arrêt (`src/constants/pace.json`) sont appris sur du trafic enregistré, par `scripts/pace.mjs`. Là où personne n’est passé, l’allure vient des horaires.
 - Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « au terminus », pas « signal perdu ».
 - Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
 - Sur téléphone, un volet à trois hauteurs remplace le panneau latéral. Le bouton retour ferme les fiches une à une avant de quitter le site.
@@ -26,6 +27,7 @@ npm run build
 npm run lint
 npm test
 node scripts/network.mjs public/reseau.bin   # avant chaque mise en ligne : horaires de la première visite
+node scripts/pace.mjs public/reseau.bin src/constants/pace.json <enregistrement>...   # allure habituelle ; un dossier de réponses GTFS-RT brutes par enregistrement
 ```
 
 ## Sources

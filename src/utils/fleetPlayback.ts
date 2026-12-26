@@ -1,13 +1,16 @@
 import type { Shape, StaticNetwork, Vehicle } from '../types/transit'
 import { feedNow } from './feedClock'
-import { advancePlayhead, DISPLAY_DELAY_MS, drawnVehicle, receiveFix } from './playback'
+import { courseOf } from './course'
+import { NO_PACE } from './pace'
+import type { Pace } from './pace'
+import { advance, drawnVehicle, receiveFix } from './playback'
 import type { Timeline } from './playback'
 
-/** History of the whole fleet, shared by the map and the sheets so that both tell the same moment. */
+/** Where the whole fleet is now, shared by the map and the sheets so that both tell the same moment. */
 export class FleetPlayback {
   timelines = new Map<string, Timeline>()
   shapes: ReadonlyMap<string, Shape> = new Map()
-  /** Whose history started over since the map last looked. */
+  /** Who was put elsewhere at once since the map last looked. */
   private restarted = new Set<string>()
   /** Something arrived since the map last drew. */
   private changed = true
@@ -16,24 +19,30 @@ export class FleetPlayback {
   private last = -Infinity
   private network?: StaticNetwork
 
-  receive(vehicles: readonly Vehicle[], network?: StaticNetwork) {
+  receive(vehicles: readonly Vehicle[], network?: StaticNetwork, pace: Pace = NO_PACE, now = feedNow()) {
     if (network !== this.network) { this.network = network; this.shapes = new Map(network?.shapes.map((shape) => [shape.id, shape])) }
     // Until something is drawn, start again from the latest fix: it can now be placed on its route.
     const prior = this.running || !network ? this.timelines : new Map<string, Timeline>(), next = new Map<string, Timeline>()
     for (const vehicle of vehicles) {
       const old = prior.get(vehicle.id), shapeId = vehicle.tripId ? network?.tripShapeIds[vehicle.tripId] : undefined
-      const timeline = receiveFix(old, vehicle, feedNow(), shapeId, shapeId ? this.shapes.get(shapeId) : undefined)
+      const shape = shapeId ? this.shapes.get(shapeId) : undefined, tram = vehicle.route?.type === 'Tram'
+      const course = shape && vehicle.route ? courseOf(shape.points, tram, pace, network, vehicle.tripId) : undefined
+      const timeline = receiveFix(old, vehicle, now, shapeId, shape, course)
       if (timeline) next.set(vehicle.id, timeline)
-      if (old && timeline?.fixes[0].time !== old.fixes[0].time) this.restarted.add(vehicle.id)
+      if (old && timeline?.jumps !== old.jumps) this.restarted.add(vehicle.id)
     }
     this.timelines = next
     this.changed = true
   }
 
-  advance(now = performance.now()) {
+  advance(now = performance.now(), feed = feedNow()) {
     const elapsed = this.running ? now - this.last : Infinity
     this.last = now
-    for (const timeline of this.timelines.values()) advancePlayhead(timeline, feedNow() - DISPLAY_DELAY_MS, elapsed)
+    for (const [id, timeline] of this.timelines) {
+      const { jumps } = timeline
+      advance(timeline, feed, elapsed)
+      if (timeline.jumps !== jumps) this.restarted.add(id)
+    }
   }
 
   /** One step for the map: tells whose trail no longer holds. */

@@ -13,7 +13,7 @@ const FRAME_MS = 50 // Bound GeoJSON worker traffic and Leaflet updates to 20 Hz
 /** Vehicles need the routes to be set in motion: draw them together, unless the network is slow to come. */
 const NETWORK_WAIT_MS = 6_000
 
-/** Replays every vehicle's confirmed fixes, `DISPLAY_DELAY_MS` late. `shown` picks those to draw; the others keep their history. */
+/** Moves every vehicle along its route. `shown` picks those to draw; the others go on out of sight. */
 export function useAnimatedVehicles(playback: FleetPlayback, shown: Vehicle[], traceTrams = false, enabled = true, network?: StaticNetwork) {
   const trails = useRef(new Map<string, VehiclePosition[]>())
   const tramPoses = useRef(new Map<string, TramPose>())

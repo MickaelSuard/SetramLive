@@ -103,6 +103,46 @@ function routePosition(route: ReturnType<typeof indexRoute>, offset: number): Ve
   return { lat: segment.a.lat + t * segment.north / 111_320, lng: segment.a.lng + t * segment.east / route.scale, bearing: segment.bearing }
 }
 
+/** Metres from the start of a route to a place beside it; with `around`, only that stretch is searched. */
+export function offsetOnRoute(points: readonly LatLng[], place: LatLng, limit: number, [from, to]: readonly [number, number] = [0, Infinity]) {
+  const route = indexRoute(points)
+  let best: { distance: number; offset: number } | undefined
+  for (const segment of route.segments) {
+    if (segment.start + segment.length < from || segment.start > to) continue
+    const x = (place.lng - segment.a.lng) * route.scale, y = (place.lat - segment.a.lat) * 111_320
+    if (Math.abs(x) > segment.length + limit || Math.abs(y) > segment.length + limit) continue
+    const t = Math.max(0, Math.min(1, (x * segment.east + y * segment.north) / segment.length ** 2)), distance = Math.hypot(x - t * segment.east, y - t * segment.north)
+    if (distance <= limit && (!best || distance < best.distance)) best = { distance, offset: segment.start + t * segment.length }
+  }
+  return best
+}
+/** Every time a route passes by a place: metres from its start, and how far aside. */
+export function passesNear(points: readonly LatLng[], place: LatLng, limit: number) {
+  const route = indexRoute(points), passes: Array<{ offset: number; distance: number }> = []
+  for (const segment of route.segments) {
+    const x = (place.lng - segment.a.lng) * route.scale, y = (place.lat - segment.a.lat) * 111_320
+    if (Math.abs(x) > segment.length + limit || Math.abs(y) > segment.length + limit) continue
+    const t = Math.max(0, Math.min(1, (x * segment.east + y * segment.north) / segment.length ** 2)), distance = Math.hypot(x - t * segment.east, y - t * segment.north)
+    if (distance > limit) continue
+    const offset = segment.start + t * segment.length, last = passes[passes.length - 1]
+    if (!last || offset - last.offset > 100) passes.push({ offset, distance })
+    else if (distance < last.distance) passes[passes.length - 1] = { offset, distance }
+  }
+  return passes
+}
+export const routeLength = (points: readonly LatLng[]) => indexRoute(points).total
+
+/** The place that many metres along a route, heading the way the route runs there. */
+export function placeOnRoute(points: readonly LatLng[], offset: number): VehiclePosition {
+  const route = indexRoute(points)
+  const sample = (metres: number) => routePosition(route, Math.max(0, Math.min(route.total, metres)))
+  const at = (metres: number): VehiclePosition => {
+    const a = sample(metres - 8), b = sample(metres + 8)
+    return { ...sample(metres), bearing: (Math.atan2((b.lng - a.lng) * route.scale, (b.lat - a.lat) * 111_320) * 180 / Math.PI + 360) % 360 }
+  }
+  return { ...at(offset), alongRoute: (metres) => at(offset + metres) }
+}
+
 export function matchTramFix<T extends VehiclePosition & Pick<Vehicle, 'timestamp'>>(points: readonly LatLng[], raw: T, previous?: VehiclePosition & Pick<Vehicle, 'timestamp'>): T | undefined {
   const route = indexRoute(points)
   const prior = previous && projectToRoute(route, previous, false, true, 1)
