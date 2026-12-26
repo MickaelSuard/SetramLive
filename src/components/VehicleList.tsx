@@ -41,7 +41,7 @@ export function VehicleList({ network, vehicles, live, now, filter, loading, fai
           const index = next && vehicle.tripId ? network?.tripStopsByTripId[vehicle.tripId]?.indexOf(next) ?? -1 : -1
           const time = network && vehicle.tripId && index >= 0 ? tripStopTimes(network, vehicle.tripId, now, live.get(vehicle.tripId))[index] : undefined
           const departure = vehicle.waiting ? nextDeparture(network, vehicle, live, now) : undefined, due = departure ?? (time?.skipped ? undefined : time?.dueAt)
-          const detail = vehicle.signalLost ? 'Signal perdu' : vehicle.waiting ? departure ? 'Au terminus, départ à' : 'En attente au terminus' : vehicle.dwelling && vehicle.stopName ? `À quai · ${vehicle.stopName}` : next ? `Prochain : ${next.name}` : `Véhicule ${vehicle.label}`
+          const detail = vehicle.signalLost ? 'Signal perdu' : vehicle.waiting ? departure ? 'Au terminus, départ à' : 'En pause au terminus' : vehicle.dwelling && vehicle.stopName ? `À quai · ${vehicle.stopName}` : next ? `Prochain : ${next.name}` : `Véhicule ${vehicle.label}`
           return <VehicleRow key={vehicle.id} id={vehicle.id} route={vehicle.route} routeId={vehicle.routeId} title={vehicle.destination ?? (vehicle.route ? vehicle.route.longName : 'Sans ligne')} detail={detail}
             time={due === undefined || vehicle.signalLost ? undefined : formatTime(due)} late={departure ? undefined : minutesLate(time)} onSelect={onSelect} />
         })}

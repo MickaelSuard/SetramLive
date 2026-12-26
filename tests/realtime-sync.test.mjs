@@ -65,3 +65,14 @@ test('le terminus est l’un des deux bouts de la course, pas un arrêt du milie
   assert.deepEqual([.1, .15, .2].map((lng) => motion.isAtTerminus({ lat: 48, lng, tripId: 'x' }, network)), [true, false, true])
   assert.equal(motion.isAtTerminus({ lat: 48, lng: .1, tripId: 'x' }), false)
 })
+
+test('le véhicule dont la fiche est ouverte reste là pendant sa pause au terminus, pas les autres', () => {
+  const tram = { ...bus, id: '1003', speed: 0, atTerminus: true }, first = motion.reconcileFleet(undefined, packet([bus, tram], 100))
+  const silent = (state, time, watched) => motion.reconcileFleet(state, packet([], time), false, watched)
+  const paused = silent(silent(first, 130, '1003'), 700, '1003')
+  assert.deepEqual(paused.vehicles.map(({ id, waiting, signalLost }) => [id, waiting, signalLost]), [['1003', true, false]])
+  assert.equal(motion.reconcileFleet(paused, packet([{ ...tram, timestamp: 710, tripId: 'retour' }], 710), false, '1003').vehicles[0].waiting, false)
+  assert.equal(silent(paused, 705, null).vehicles.length, 0, 'fiche fermée')
+  assert.equal(silent(paused, 100 + 20 * 60, '1003').vehicles.length, 0, 'parti pour de bon')
+  assert.equal(motion.reconcileFleet(paused, { vehicles: [], fetchedAt: 720_000 }, true, '1003').vehicles.length, 1, 'flux coupé')
+})

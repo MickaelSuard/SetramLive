@@ -1,17 +1,19 @@
 // Learns how long trams and buses take from place to place, on recorded positions: node scripts/pace.mjs <network.bin> src/constants/pace.json <recording>...
 // A recording is a folder of raw GTFS-RT answers named <ms>-vehicle-position.pb. The more ordinary days, the better.
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+// Trip numbers change with every timetable: a recording may hold its own as reseau.bin, made that day by scripts/network.mjs.
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import Realtime from 'gtfs-realtime-bindings'
 import { AROUND_STOP, layStops, STOP_PACE } from '../src/utils/course.ts'
 import { octant, PACE_CELL, paceCell } from '../src/utils/pace.ts'
 import { unpackNetwork } from '../src/utils/networkPack.ts'
 import { offsetOnRoute, placeOnRoute, routeLength } from '../src/utils/vehicle.ts'
 
-const [pack, out, ...folders] = process.argv.slice(2), { network } = unpackNetwork(readFileSync(pack)), shapes = new Map(network.shapes.map((shape) => [shape.id, shape]))
+const [pack, out, ...folders] = process.argv.slice(2)
+const read = (path) => { const { network } = unpackNetwork(readFileSync(path)); return { network, shapes: new Map(network.shapes.map((shape) => [shape.id, shape])) } }, current = read(pack)
 const { FeedMessage } = Realtime.transit_realtime, cells = { tram: new Map(), bus: new Map() }, waits = new Map(), laid = new Map()
 const journeys = []
 for (const folder of folders) {
-  const open = new Map()
+  const open = new Map(), { network, shapes } = existsSync(`${folder}/reseau.bin`) ? read(`${folder}/reseau.bin`) : current
   for (const name of readdirSync(folder).filter((name) => name.endsWith('vehicle-position.pb')).sort()) {
     let feed
     try { feed = FeedMessage.decode(readFileSync(`${folder}/${name}`)) } catch { continue }
@@ -20,7 +22,7 @@ for (const folder of folders) {
       if (!shape) continue
       const key = `${vehicle.vehicle.id}|${trip}`, time = Number(vehicle.timestamp)
       let journey = open.get(key)
-      if (!journey) { open.set(key, journey = { trip, shape, tram: network.routesById[shape.routeId]?.type === 'Tram', fixes: [] }); journeys.push(journey) }
+      if (!journey) { open.set(key, journey = { trip, network, shape, tram: network.routesById[shape.routeId]?.type === 'Tram', fixes: [] }); journeys.push(journey) }
       const last = journey.fixes.at(-1)
       if (last && time <= last.time) continue
       const found = offsetOnRoute(shape.points, { lat: vehicle.position.latitude, lng: vehicle.position.longitude }, 35, last ? [last.at - 40, last.at + (time - last.time) * 22 + 60] : undefined)
@@ -28,7 +30,7 @@ for (const folder of folders) {
     }
   }
 }
-for (const { trip, shape, tram, fixes } of journeys) {
+for (const { trip, network, shape, tram, fixes } of journeys) {
   const { points } = shape, calls = network.tripStopsByTripId[trip] ?? [], key = `${shape.id}|${calls.map(({ stopId }) => stopId)}`
   if (!laid.has(key)) laid.set(key, layStops(points, calls.map(({ stopId }) => network.stopsById[stopId])))
   const stops = laid.get(key), total = routeLength(points), known = tram ? cells.tram : cells.bus

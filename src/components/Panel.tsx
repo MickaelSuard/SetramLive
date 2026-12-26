@@ -18,7 +18,7 @@ const SNAPS: Snap[] = ['peek', 'half', 'full']
 
 /** Side panel on wide screens, bottom sheet dragged between three heights on phones. */
 export function Panel({ detail, label, head, floating, lowered = false, children }: PanelProps) {
-  const [snap, setSnap] = useState<Snap>('peek')
+  const [snap, setSnap] = useState<Snap>(detail ? 'half' : 'peek')
   const [shown, setShown] = useState(detail)
   if (shown !== detail) {
     setShown(detail)

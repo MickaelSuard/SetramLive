@@ -11,7 +11,7 @@ const decimal = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 1, maxim
 
 export function RaceEntry({ onOpen }: { onOpen: () => void }) {
   return (
-    <button type="button" className="row race-entry" onClick={onOpen}>
+    <button type="button" className="row entry race-entry" onClick={onOpen}>
       <Flag size={20} aria-hidden="true" />
       <span className="row-main"><strong>Grand Prix du Mans</strong><small>Les plus rapides en ce moment</small></span>
       <ChevronRight size={20} aria-hidden="true" />

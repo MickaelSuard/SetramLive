@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { REALTIME_REFRESH_MS } from '../constants/endpoints'
 import { fetchVehiclePositions } from '../services/realtime'
 import type { LoadStatus, StaticNetwork, Vehicle } from '../types/transit'
@@ -18,7 +18,10 @@ type RealtimeState = {
   fleet?: ReturnType<typeof reconcileFleet>
 }
 
-export function useRealtimeVehicles(network?: StaticNetwork) {
+/** `watched`: the vehicle whose sheet is open, kept while it is silent. */
+export function useRealtimeVehicles(network: StaticNetwork | undefined, watched: string | null) {
+  const watching = useRef(watched)
+  useEffect(() => { watching.current = watched }, [watched])
   const [state, setState] = useState<RealtimeState>({
     status: 'loading',
     vehicles: [],
@@ -51,7 +54,7 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
         published = snapshot.feedTimestamp
         misses = changed ? 0 : misses + 1
         setState(current => {
-          const fleet = reconcileFleet(current.fleet, snapshot)
+          const fleet = reconcileFleet(current.fleet, snapshot, false, watching.current)
           return { status: 'ready', fleet, vehicles: fleet.vehicles, feedTimestamp: fleet.feedTimestamp,
             fetchedAt: snapshot.fetchedAt, version: snapshot.version, isRefreshing: false }
         })
@@ -61,7 +64,7 @@ export function useRealtimeVehicles(network?: StaticNetwork) {
         if (!alive) return
         const fetchedAt = clockNow()
         setState(current => {
-          const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true)
+          const fleet = reconcileFleet(current.fleet, { vehicles: [], fetchedAt }, true, watching.current)
           return { ...current, fleet, fetchedAt, vehicles: fleet.vehicles, status: fleet.vehicles.length ? 'ready' : 'error',
             error: 'Positions indisponibles, nouvel essai automatique.', isRefreshing: false }
         })

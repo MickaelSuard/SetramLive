@@ -6,17 +6,17 @@ import type { AnimatedVehicle } from '../hooks/useAnimatedVehicles'
 import type { StaticNetwork } from '../types/transit'
 import { AHEAD, cabAngle, turnHead } from '../utils/cabCamera'
 import { clockNow } from '../utils/clock'
-import { formatTime } from '../utils/time'
+import { formatAge, formatTime } from '../utils/time'
 import { RouteBadge } from './RouteBadge'
 
-type CabViewProps = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; onExit: () => void }
+type CabViewProps = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; departure?: number; onExit: () => void }
 
 /** Phones take the drawing context back when short of memory or left in the background: how often to start again by itself. */
 const RETRIES = 4
 const STEADY_MS = 60_000
 
 /** The driver's seat: drag to look around. */
-export default function CabView({ vehicles, id, network, late, onExit }: CabViewProps) {
+export default function CabView({ vehicles, id, network, late, departure, onExit }: CabViewProps) {
   const root = useRef<HTMLDivElement>(null)
   const scene = useRef<CabScene | null>(null)
   const head = useRef(AHEAD)
@@ -97,6 +97,9 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
   }
 
   const next = vehicle?.upcomingStops?.[0]?.name
+  const [label, place] = vehicle?.signalLost ? ['Signal perdu', `Vu il y a ${formatAge(vehicle.timestamp)}`]
+    : vehicle?.waiting ? ['En pause au terminus', departure ? `Départ à ${formatTime(departure)}` : vehicle.stopName ?? vehicle.destination]
+    : vehicle?.dwelling && vehicle.stopName ? ['À quai', vehicle.stopName] : next ? ['Prochain arrêt', next] : ['Direction', vehicle?.destination]
   return (
     <div ref={root} className="cab-view" role="group" aria-label="Vue conducteur">
       <div className="cab-look" role="application" tabIndex={0} aria-label="Vue depuis la cabine. Glisser, ou utiliser les flèches, pour tourner la tête."
@@ -104,8 +107,8 @@ export default function CabView({ vehicles, id, network, late, onExit }: CabView
         onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd} onKeyDown={onKeyDown} />
       <div className="cab">
         {vehicle && <RouteBadge route={vehicle.route} fallback={vehicle.routeId ?? '–'} />}
-        <span className="cab-stop"><small>{vehicle?.dwelling ? 'À quai' : next ? 'Prochain arrêt' : 'Direction'}</small>
-          <strong>{(vehicle?.dwelling ? vehicle.stopName : undefined) ?? next ?? vehicle?.destination ?? 'Destination inconnue'}</strong></span>
+        <span className="cab-stop"><small>{label}</small>
+          <strong>{place ?? 'Destination inconnue'}</strong></span>
         <span className="cab-speed"><strong>{speed}</strong><small>km/h</small></span>
         <button type="button" className="icon-button" aria-label="Quitter la vue conducteur" onClick={onExit}><X size={22} aria-hidden="true" /></button>
       </div>

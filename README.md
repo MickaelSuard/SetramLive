@@ -12,7 +12,10 @@ Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les 
 - Filtre par ligne et par type, fiche et suivi d’un véhicule avec l’heure de passage à chaque arrêt restant.
 - Positions estimées à l’instant présent, sans décalage : un relevé a déjà une dizaine de secondes quand il arrive et le suivant tarde de 10 à 20 secondes. Entre les deux, le véhicule continue sur sa ligne à l’allure habituelle de l’endroit et s’arrête aux arrêts le temps habituel (`src/utils/course.ts`), puis se recale en douceur sur le relevé suivant, sans jamais reculer. Vu à l’arrêt, il y reste un peu ; à son premier arrêt, il ne part que lorsqu’un relevé le montre parti. Sans nouvelles depuis 45 secondes, il attend. Hors de son tracé, il rejoint simplement ses relevés. Les fiches et la liste décrivent le même instant que la carte.
 - L’allure et les temps d’arrêt (`src/constants/pace.json`) sont appris sur du trafic enregistré, par `scripts/pace.mjs`. Là où personne n’est passé, l’allure vient des horaires.
-- Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « au terminus », pas « signal perdu ».
+- Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « en pause au terminus », pas « signal perdu ».
+- **Mes arrêts** : l’étoile sur la fiche d’un arrêt le garde en tête du volet, avec ses trois prochains départs. La liste reste dans le navigateur et retrouve un arrêt par son nom si l’exploitant change ses numéros.
+- **Autour de moi** : arrêts à moins de 1,5 km, distance et prochains départs, avec la position sur la carte. La position n’est demandée que pendant l’usage et ne quitte pas l’appareil.
+- Le véhicule dont la fiche ou la cabine est ouverte est gardé 20 minutes sans nouvelles : un tram se tait de 6 à 11 minutes pendant sa pause au terminus.
 - Prochains passages à un arrêt : heure temps réel (GTFS-RT TripUpdate) quand elle existe, horaire prévu sinon. Points d’arrêt masqués en vue d’ensemble.
 - Sur téléphone, un volet à trois hauteurs remplace le panneau latéral. Le bouton retour ferme les fiches une à une avant de quitter le site.
 - Une coupure ne casse rien : les fichiers ratés sont redemandés, la carte et la cabine se relancent si le téléphone coupe la 3D, et une page ouverte avant une mise en ligne se recharge d’elle-même.

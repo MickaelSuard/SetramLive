@@ -24,3 +24,9 @@ test('un historique inconnu ou abîmé est ignoré', () => {
   for (const state of [null, undefined, 3, {}, { sheets: { depth: -1, opened: [] } }, { sheets: { depth: 1, opened: [{ kind: 'autre', id: 'x' }] } }, { sheets: { depth: 1, opened: 'x' } }]) assert.deepEqual(readSheets(state), NOTHING)
   assert.deepEqual(readSheets({ sheets: { depth: 1, opened: [tram] } }), { depth: 1, opened: [tram], driven: null })
 })
+test('depuis Autour de moi, choisir sur la carte puis fermer y ramène', () => {
+  const near = { kind: 'near', id: 'me' }, first = opening(opening(NOTHING, near, false).to, stop, false), second = opening(first.to, tram, false)
+  assert.deepEqual([first.push, first.to], [true, { depth: 2, opened: [near, stop], driven: null }])
+  assert.deepEqual([second.push, second.to, closing(second.to)], [false, { depth: 2, opened: [near, tram], driven: null }, 1])
+  assert.deepEqual(opening(second.to, near, false), { to: { depth: 2, opened: [near], driven: null }, push: false })
+})

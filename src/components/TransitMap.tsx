@@ -1,7 +1,7 @@
 import { canvas, latLngBounds } from 'leaflet'
 import type { LatLngBounds, Map as LeafletMap } from 'leaflet'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { Circle, CircleMarker, MapContainer, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
@@ -10,6 +10,9 @@ import { followFraction } from '../utils/cameraFollow'
 import { stopsAtZoom } from '../utils/visibleStops'
 import { useAnimatedVehicles } from '../hooks/useAnimatedVehicles'
 import type { FleetPlayback } from '../utils/fleetPlayback'
+import { isInTown, WALK_M } from '../utils/nearby'
+import type { Place } from '../utils/nearby'
+import { coveredHeight, whenPanelRests } from '../utils/panelCover'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
 import { StopMarker } from './StopMarker'
@@ -31,6 +34,10 @@ export type TransitMapProps = {
   onClear: () => void
   following: boolean
   onPauseFollow: () => void
+  /** Where the visitor is, while they look for stops around them; the map goes there when `centred`. */
+  me?: Place
+  centred: boolean
+  onNear: () => void
 }
 
 type Viewport = {
@@ -54,7 +61,7 @@ export function TransitMap({
   networkError,
   onSelectVehicle,
   onSelectStop,
-  onClear, following, onPauseFollow,
+  onClear, following, onPauseFollow, me, centred, onNear,
 }: TransitMapProps) {
   const renderer = useMemo(() => canvas({ padding: 0.5, tolerance: 8 }), [])
   const selectedVehicle = useMemo(
@@ -141,7 +148,8 @@ export function TransitMap({
             />
           ))}
 
-          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClear} />
+          <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClear} onNear={onNear} />
+          {me && <MyPlaceLayer me={me} centred={centred} />}
         </MapContainer>
 
         <div className="map-status" role="status" data-brief={!loading && !networkError}>{loading ? 'Chargement du réseau…' : networkError ?? 'Carte simplifiée : la 3D n’est pas disponible ici'}</div>
@@ -305,13 +313,34 @@ function MapResizeController() {
   return null
 }
 
-function LeafletMapControls({ points, onRecenter }: { points: LatLng[]; onRecenter: () => void }) {
+function MyPlaceLayer({ me, centred }: { me: Place; centred: boolean }) {
+  const map = useMap()
+  const latest = useRef(me)
+  useEffect(() => { latest.current = me }, [me])
+  const located = isInTown(me)
+  useEffect(() => {
+    if (!centred || !located) return
+    return whenPanelRests(map.getContainer(), () => {
+      const zoom = Math.max(16, map.getZoom()), { x, y } = map.project([latest.current.lat, latest.current.lng], zoom)
+      map.setView(map.unproject([x, y + coveredHeight(map.getContainer()) / 2], zoom), zoom)
+    })
+  }, [map, centred, located])
+  return (
+    <>
+      {me.accuracy > 30 && <Circle center={[me.lat, me.lng]} radius={Math.min(me.accuracy, WALK_M)} pathOptions={{ stroke: false, fillColor: '#1a66d9', fillOpacity: .12 }} interactive={false} />}
+      <CircleMarker center={[me.lat, me.lng]} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#1a66d9', fillOpacity: 1 }} interactive={false} />
+    </>
+  )
+}
+
+function LeafletMapControls({ points, onRecenter, onNear }: { points: LatLng[]; onRecenter: () => void; onNear: () => void }) {
   const map = useMap()
 
   return (
     <MapControls
       onZoomIn={() => map.zoomIn(0.5)}
       onZoomOut={() => map.zoomOut(0.5)}
+      onNear={onNear}
       onRecenter={() => { onRecenter(); fitMapToPoints(map, points, 14) }}
     />
   )

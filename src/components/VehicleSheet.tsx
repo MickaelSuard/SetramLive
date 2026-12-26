@@ -10,7 +10,7 @@ import { RouteBadge } from './RouteBadge'
 export function VehicleHead({ vehicle, searching, late, departure, brief, onClose }: { vehicle?: Vehicle; searching?: boolean; late?: number; departure?: number; brief?: boolean; onClose: () => void }) {
   const tram = vehicle?.route?.type === 'Tram'
   const state = !vehicle || brief ? undefined : vehicle.signalLost ? `signal perdu, vu il y a ${formatAge(vehicle.timestamp)}`
-    : vehicle.waiting ? departure ? `au terminus, départ à ${formatTime(departure)}` : 'en attente au terminus'
+    : vehicle.waiting ? departure ? `au terminus, départ à ${formatTime(departure)}` : 'en pause au terminus'
     : vehicle.dwelling && vehicle.stopName ? `à quai, ${vehicle.stopName}` : formatSpeed(vehicle.speed)
   return (
     <div className="sheet-head">

@@ -10,6 +10,9 @@ import { centerKeeping, followFraction } from '../utils/cameraFollow'
 import type { LatLng, Stop } from '../types/transit'
 import { vehicleBoardingPoints, vehicleFront, vehicleGeometry, vehicleIsBoarding, vehicleKind, vehicleMapPosition } from '../utils/vehicleModels'
 import { spotsInTile, withoutBuildings } from '../utils/tilePassages'
+import { isInTown, WALK_M } from '../utils/nearby'
+import type { Place } from '../utils/nearby'
+import { coveredHeight, whenPanelRests } from '../utils/panelCover'
 import { stopsAtZoom } from '../utils/visibleStops'
 import { VEHICLE_DETAIL_ZOOM, vehicleIconSize, vehicleZoomRanges } from '../utils/vehicleZoom'
 
@@ -36,6 +39,8 @@ const STOP_NAMES = 'setram-stop-names'
 const VEHICLE_LAYER = 'setram-vehicles'
 const VEHICLE_LABELS = 'setram-vehicle-labels'
 const ROUTE_LAYER = 'setram-routes'
+const ME_LAYER = 'setram-me'
+const ME_AROUND = 'setram-me-around'
 const loadCab = () => import('./CabView')
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
@@ -53,10 +58,10 @@ addProtocol(OPENED, async ({ url }, { signal }) => {
 })
 
 type Mode = '2D' | '3D'
-type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; cab: boolean; late?: number; onExitCab: () => void }
+type VectorProps = TransitMapProps & { onUnavailable: () => void; preferredMode: Mode; cab: boolean; late?: number; departure?: number; onExitCab: () => void }
 
 export function VectorTransitMap(props: VectorProps) {
-  const { cab, playback, network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable } = props
+  const { cab, playback, network, vehicles, allVehicles, selectedVehicleId, selectedRouteId, selectedStopId, showStops, showRoutes, loading, networkError, onUnavailable, me, centred } = props
   const frame = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
   const mapRef = useRef<GLMap | null>(null)
@@ -449,10 +454,22 @@ export function VectorTransitMap(props: VectorProps) {
   useEffect(() => {
     const map = mapRef.current, stop = selectedStopPoint.current
     if (!ready || !map || !selectedStopId || !stop) return
-    // The sheet has just opened: measure the free part of the map once it is in place.
-    const timer = window.setTimeout(() => map.easeTo({ center: coordinates(stop), zoom: Math.max(15.2, map.getZoom()), offset: focusOffset(map), duration: duration() }), 60)
-    return () => window.clearTimeout(timer)
+    return whenPanelRests(map.getContainer(), () => map.easeTo({ center: coordinates(stop), zoom: Math.max(15.2, map.getZoom()), offset: focusOffset(map), duration: duration() }))
   }, [ready, selectedStopId])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!ready || !map) return
+    map.getSource<GeoJSONSource>(ME_LAYER)?.setData(me ? { type: 'FeatureCollection', features: [...(me.accuracy > 30 ? [circle(me)] : []), point(me, {})] } : EMPTY)
+  }, [ready, me])
+
+  // Outside the town the map stays on the network.
+  const located = Boolean(me && isInTown(me))
+  useEffect(() => {
+    const map = mapRef.current, { me } = actions.current
+    if (!ready || !map || !centred || !located || !me) return
+    return whenPanelRests(map.getContainer(), () => map.easeTo({ center: coordinates(me), zoom: Math.max(15.2, map.getZoom()), offset: focusOffset(map), duration: duration() }))
+  }, [ready, centred, located])
 
   useEffect(() => {
     const map = mapRef.current
@@ -504,7 +521,7 @@ export function VectorTransitMap(props: VectorProps) {
         </select>
       )}
       {cab && selectedVehicleId && (
-        CabView ? <CabView vehicles={animatedVehicles} id={selectedVehicleId} network={network} late={props.late} onExit={props.onExitCab} />
+        CabView ? <CabView vehicles={animatedVehicles} id={selectedVehicleId} network={network} late={props.late} departure={props.departure} onExit={props.onExitCab} />
           : <div className="cab-view"><div className="cab-wait" role="status">
             <p>{noSeat ? 'La vue conducteur n’a pas pu se charger.' : 'Installation en cabine…'}</p>
             {noSeat && <><button type="button" onClick={retrySeat}>Réessayer</button><button type="button" onClick={props.onExitCab}>Revenir à la carte</button></>}
@@ -512,6 +529,7 @@ export function VectorTransitMap(props: VectorProps) {
       )}
       <MapControls onZoomIn={() => mapRef.current?.zoomIn({ duration: duration() })}
         onZoomOut={() => mapRef.current?.zoomOut({ duration: duration() })}
+        onNear={props.onNear}
         onRecenter={() => {
           const map = mapRef.current
           if (!map) return
@@ -539,7 +557,7 @@ function addLayers(map: GLMap) {
     const { paint, minzoom } = map.getStyle().layers.find(({ id }) => id === BUILDINGS) as FillExtrusionLayerSpecification
     map.addLayer({ id: PASSAGES, type: 'fill-extrusion', source: PASSAGES, minzoom, layout: { visibility: 'none' }, paint: { ...paint, 'fill-extrusion-height': ['get', 'top'], 'fill-extrusion-base': ['get', 'base'] } })
   }
-  for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS]) map.addSource(id, {
+  for (const id of [ROUTE_LAYER, STOP_LAYER, VEHICLE_LAYER, VEHICLE_MODELS, ME_LAYER]) map.addSource(id, {
     type: 'geojson', data: EMPTY,
     ...(id === ROUTE_LAYER ? { attribution: 'Tracés tram © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' } : {}),
   })
@@ -548,6 +566,7 @@ function addLayers(map: GLMap) {
     layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: {
       'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 3.5], 'line-color': ['get', 'color'], 'line-opacity': 0.34,
     } }, firstLabel)
+  map.addLayer({ id: ME_AROUND, type: 'fill', source: ME_LAYER, filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#1a66d9', 'fill-opacity': .12 } }, firstLabel)
   map.addLayer({ id: STOP_LAYER, type: 'circle', source: STOP_LAYER, paint: {
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 13, ['case', ['==', ['get', 'selected'], true], 8, 2.6], 15, ['case', ['==', ['get', 'selected'], true], 9, 4.5], 17, ['case', ['==', ['get', 'selected'], true], 11, 7]],
     'circle-color': ['match', ['get', 'kind'], 'Bus', '#bb4c34', 'Tram', '#315f91', 'Mixte', '#684781', '#575c65'],
@@ -557,6 +576,9 @@ function addLayers(map: GLMap) {
     'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-anchor': 'top', 'text-offset': [0, .7],
     'text-max-width': 9, 'symbol-sort-key': ['case', ['==', ['get', 'selected'], true], 0, 1],
   }, paint: { 'text-color': '#27382f', 'text-halo-color': '#fff', 'text-halo-width': 1.6 } })
+  map.addLayer({ id: ME_LAYER, type: 'circle', source: ME_LAYER, filter: ['==', ['geometry-type'], 'Point'], paint: {
+    'circle-radius': 8, 'circle-color': '#1a66d9', 'circle-stroke-width': 3, 'circle-stroke-color': '#fff',
+  } })
   map.addLayer({ id: VEHICLE_MODELS, type: 'fill-extrusion', minzoom: vehicleZoomRanges(true).volumeMin, source: VEHICLE_MODELS,
     layout: { visibility: 'none' }, paint: {
       'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'height'],
@@ -582,19 +604,11 @@ function fit(map: GLMap, points: LatLng[]) {
   const bounds = new LngLatBounds()
   for (const point of points) bounds.extend(coordinates(point))
   if (bounds.isEmpty()) return
-  const covered = coveredHeight(map)
+  const covered = coveredHeight(map.getContainer())
   map.fitBounds(bounds, { padding: { top: 60, left: 40, right: 56, bottom: covered + 36 }, maxZoom: 15, pitch: map.getPitch(), bearing: map.getBearing(), duration: duration() })
 }
 
-/** Height of the map hidden by the bottom sheet; 0 beside a side panel. */
-function coveredHeight(map: GLMap) {
-  const area = map.getContainer().getBoundingClientRect()
-  const panel = map.getContainer().closest('.setram-app')?.querySelector('.panel')?.getBoundingClientRect()
-  if (!panel || panel.left >= area.right || panel.right <= area.left + 1) return 0
-  return Math.max(0, Math.min(area.height * .6, area.bottom - panel.top))
-}
-
-function focusOffset(map: GLMap): [number, number] { return [0, -coveredHeight(map) / 2] }
+function focusOffset(map: GLMap): [number, number] { return [0, -coveredHeight(map.getContainer()) / 2] }
 
 /** The area on screen and a little more, for vehicles about to enter it. */
 function around(bounds: LngLatBounds) {
@@ -606,5 +620,11 @@ function around(bounds: LngLatBounds) {
 function coordinates({ lng, lat }: LatLng): [number, number] { return [lng, lat] }
 function point(location: LatLng, properties: Record<string, string | number | boolean>) {
   return { type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: coordinates(location) }, properties }
+}
+/** How far off the position may be. */
+function circle({ lat, lng, accuracy }: Place) {
+  const north = Math.min(accuracy, WALK_M) / 111_320, east = north / Math.cos(lat * Math.PI / 180)
+  const ring = Array.from({ length: 49 }, (_, i) => [lng + east * Math.cos(i * Math.PI / 24), lat + north * Math.sin(i * Math.PI / 24)])
+  return { type: 'Feature' as const, geometry: { type: 'Polygon' as const, coordinates: [ring] }, properties: {} }
 }
 function duration() { return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 }

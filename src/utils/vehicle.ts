@@ -1,12 +1,14 @@
 import type { LatLng, RealtimeSnapshot, StaticNetwork, TripStop, Vehicle } from '../types/transit'
 
 const FLEET_GRACE_MS = 60_000
+/** The one being looked at stays much longer: a tram says nothing for 6 to 11 minutes while it rests at the end of its line. */
+const WATCHED_GRACE_MS = 20 * 60_000
 /** The feed drops a running vehicle for one or two packets now and then: only the age of its last fix tells it is lost. */
 const SIGNAL_LOST_MS = 45_000
 const WAITING_KMH = 3
 type FleetState = { entries: Map<string, { vehicle: Vehicle; seenAt: number }>; vehicles: Vehicle[]; feedTimestamp?: number }
 
-export function reconcileFleet(previous: FleetState | undefined, snapshot: RealtimeSnapshot, feedFailed = false): FleetState {
+export function reconcileFleet(previous: FleetState | undefined, snapshot: RealtimeSnapshot, feedFailed = false, watched: string | null = null): FleetState {
   const entries = new Map(previous?.entries)
   const lastFeed = previous?.feedTimestamp
   const stamp = snapshot.feedTimestamp
@@ -27,7 +29,7 @@ export function reconcileFleet(previous: FleetState | undefined, snapshot: Realt
   }
   const vehicles: Vehicle[] = []
   for (const [id, entry] of entries) {
-    if (snapshot.fetchedAt - entry.seenAt >= FLEET_GRACE_MS) { entries.delete(id); continue }
+    if (snapshot.fetchedAt - entry.seenAt >= (id === watched ? WATCHED_GRACE_MS : FLEET_GRACE_MS)) { entries.delete(id); continue }
     const lastFix = entry.vehicle.timestamp === undefined ? entry.seenAt : Math.min(entry.seenAt, entry.vehicle.timestamp * 1000)
     // Vehicles say nothing while they wait at the end of the line: that is a break, not a lost signal.
     const silent = snapshot.fetchedAt - lastFix > SIGNAL_LOST_MS, waiting = silent && Boolean(entry.vehicle.atTerminus) && (entry.vehicle.speed ?? 0) <= WAITING_KMH, signalLost = silent && !waiting

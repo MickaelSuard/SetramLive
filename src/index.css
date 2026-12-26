@@ -115,6 +115,25 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 .stop-time strong { font-weight: 680; }
 .stop-time[data-live="true"] strong { color: var(--live); }
 .notice { margin: 12px 14px 4px; padding: 10px 12px; border-radius: 9px; background: #f9eae5; color: #8a3126; font-size: 14px; }
+.entry { border-bottom: 1px solid var(--edge); }
+.entry svg { flex: 0 0 auto; }
+.my-stops { border-bottom: 1px solid var(--edge); }
+.stop-card { display: grid; gap: 7px; width: 100%; min-height: 64px; padding: 11px 16px 12px; text-align: left; font-size: 15px; }
+.stop-card small { color: var(--muted); font-size: 14px; }
+.stop-card-name { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.stop-card-name strong { font-size: 16px; font-weight: 680; }
+.stop-card-name small { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.stop-card-line { display: flex; align-items: center; gap: 10px; }
+.stop-card-line > span:nth-child(2) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop-card-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.stop-card-time strong { font-size: 16px; font-weight: 700; }
+.stop-card-time[data-live="true"] :is(strong, small) { color: var(--live); }
+.keep { color: var(--muted); }
+.keep[aria-pressed="true"] { color: #a86400; }
+.keep[aria-pressed="true"] svg { fill: currentcolor; }
+.keep + .icon-button { margin-left: -8px; }
+.near-trouble { display: grid; gap: 14px; }
+.near-trouble .cab-entry { width: 100%; margin: 0; }
 .empty { padding: 22px 18px; color: var(--muted); font-size: 15px; text-wrap: pretty; }
 .follow { position: absolute; z-index: 16; top: 14px; left: calc(100% + 14px); display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 0 17px; border-radius: 23px; background: var(--accent); color: white; font-size: 15px; font-weight: 650; white-space: nowrap; box-shadow: var(--lift); }
 
@@ -154,8 +173,6 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 .cab-credits { position: absolute; right: 8px; bottom: calc(4px + env(safe-area-inset-bottom)); color: rgb(255 255 255 / 72%); font-size: 11px; pointer-events: none; text-shadow: 0 1px 2px rgb(0 0 0 / 60%); }
 
 /* Grand Prix. */
-.race-entry { border-bottom: 1px solid var(--edge); }
-.race-entry svg { flex: 0 0 auto; }
 .race-head { position: relative; }
 .race-head::after { content: ''; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px; background: repeating-conic-gradient(var(--ink) 0 25%, white 0 50%) 0 0 / 8px 8px; }
 .race-classes { margin: 20px 16px 6px; }
@@ -223,7 +240,7 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
 
 @media (hover: hover) {
   .map-button:hover { background: var(--tint); }
-  button.row:hover { background: var(--tint); }
+  :is(button.row, .stop-card):hover { background: var(--tint); }
   .icon-button:hover { background: var(--tint); }
   .stops button:hover { background: var(--tint); }
 }

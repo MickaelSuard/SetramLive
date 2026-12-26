@@ -131,6 +131,16 @@ export function stopPassages(network: Timetabled, stopId: string, now: number, l
   return passages.sort((a, b) => a.dueAt - b.dueAt)
 }
 
+/** What to show at a stop: the coming hours, or the day its lines run again. */
+export function nextPassages(network: Timetabled, stopId: string, now: number, live: ReadonlyMap<string, LiveTrip>): PassageGroup[] {
+  const all = groupPassages(stopPassages(network, stopId, now, live))
+  // At night, or on a line that has stopped for the day, the next departures may be tomorrow's.
+  const soon = all.filter(({ passages }) => passages[0].dueAt < now + 3 * 3600)
+  if (soon.length) return soon
+  // School and suburban lines can pause for whole holidays: name the day they resume.
+  return (all.length ? all : groupPassages(stopPassages(network, stopId, now, live, 21 * DAY))).slice(0, 6)
+}
+
 export type PassageGroup = { key: string; routeId: string; headsign?: string; passages: Passage[] }
 
 /** One row per line and destination, soonest first. */
