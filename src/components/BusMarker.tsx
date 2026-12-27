@@ -1,6 +1,7 @@
 import { divIcon } from 'leaflet'
+import type { LeafletMouseEvent } from 'leaflet'
 import { memo, useMemo } from 'react'
-import { Marker } from 'react-leaflet'
+import { Marker, useMap } from 'react-leaflet'
 import type { Vehicle } from '../types/transit'
 import { formatDirection, getVehicleEmoji } from '../utils/vehicle'
 import { UNASSIGNED_COLOR } from '../utils/color'
@@ -12,9 +13,12 @@ type BusMarkerProps = {
   vehicle: Vehicle
   selected: boolean
   onSelect: (vehicleId: string) => void
+  /** While a point is being chosen, the place under the vehicle is what was meant. */
+  onPick?: (place: { lat: number; lng: number }) => void
 }
 
-export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }: BusMarkerProps) {
+export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect, onPick }: BusMarkerProps) {
+  const map = useMap()
   const routeLabel = vehicle.route?.shortName ?? vehicle.routeId ?? vehicle.label
   const title = `${getVehicleEmoji(vehicle)} ${routeLabel} · ${formatDirection(vehicle)} · Véhicule ${vehicle.label}`
   const boarding = vehicleIsBoarding(vehicle)
@@ -35,9 +39,10 @@ export const BusMarker = memo(function BusMarker({ vehicle, selected, onSelect }
   )
   const eventHandlers = useMemo(
     () => ({
-      click: () => onSelect(vehicle.id),
+      // Leaflet gives the place of the marker, not the one that was touched.
+      click: ({ latlng, originalEvent }: LeafletMouseEvent) => { if (!onPick) { onSelect(vehicle.id); return } const { lat, lng } = Number.isFinite(originalEvent?.clientX) ? map.mouseEventToLatLng(originalEvent) : latlng; onPick({ lat, lng }) },
     }),
-    [onSelect, vehicle.id],
+    [map, onSelect, onPick, vehicle.id],
   )
 
   return (

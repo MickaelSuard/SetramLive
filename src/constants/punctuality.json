@@ -1,0 +1,168 @@
+{
+ "days": [
+  "20261226"
+ ],
+ "lines": {
+  "5": {
+   "calls": 1968,
+   "onTime": 1259,
+   "early": 465,
+   "late": 244,
+   "worst": 2
+  },
+  "6": {
+   "calls": 834,
+   "onTime": 476,
+   "early": 108,
+   "late": 250,
+   "worst": 9
+  },
+  "7": {
+   "calls": 712,
+   "onTime": 421,
+   "early": 173,
+   "late": 118,
+   "worst": 3
+  },
+  "8": {
+   "calls": 1581,
+   "onTime": 930,
+   "early": 168,
+   "late": 483,
+   "worst": 3
+  },
+  "11": {
+   "calls": 323,
+   "onTime": 170,
+   "early": 62,
+   "late": 91,
+   "worst": 13
+  },
+  "12": {
+   "calls": 592,
+   "onTime": 369,
+   "early": 164,
+   "late": 59,
+   "worst": 1
+  },
+  "14": {
+   "calls": 1063,
+   "onTime": 543,
+   "early": 304,
+   "late": 216,
+   "worst": 4
+  },
+  "15": {
+   "calls": 435,
+   "onTime": 259,
+   "early": 63,
+   "late": 113,
+   "worst": 2
+  },
+  "16": {
+   "calls": 996,
+   "onTime": 556,
+   "early": 176,
+   "late": 264,
+   "worst": 3
+  },
+  "20": {
+   "calls": 644,
+   "onTime": 365,
+   "early": 140,
+   "late": 139,
+   "worst": 3
+  },
+  "21": {
+   "calls": 650,
+   "onTime": 417,
+   "early": 162,
+   "late": 71,
+   "worst": 2
+  },
+  "22": {
+   "calls": 380,
+   "onTime": 199,
+   "early": 97,
+   "late": 84,
+   "worst": 3
+  },
+  "23": {
+   "calls": 688,
+   "onTime": 423,
+   "early": 59,
+   "late": 206,
+   "worst": 3
+  },
+  "24": {
+   "calls": 525,
+   "onTime": 342,
+   "early": 97,
+   "late": 86,
+   "worst": 2
+  },
+  "25": {
+   "calls": 521,
+   "onTime": 317,
+   "early": 118,
+   "late": 86,
+   "worst": 2
+  },
+  "26": {
+   "calls": 681,
+   "onTime": 379,
+   "early": 112,
+   "late": 190,
+   "worst": 3
+  },
+  "28": {
+   "calls": 846,
+   "onTime": 535,
+   "early": 219,
+   "late": 92,
+   "worst": 2
+  },
+  "10B": {
+   "calls": 699,
+   "onTime": 382,
+   "early": 98,
+   "late": 219,
+   "worst": 3
+  },
+  "10A": {
+   "calls": 709,
+   "onTime": 434,
+   "early": 271,
+   "late": 4,
+   "worst": 0
+  },
+  "C4": {
+   "calls": 1975,
+   "onTime": 1037,
+   "early": 404,
+   "late": 534,
+   "worst": 5
+  },
+  "T1": {
+   "calls": 2449,
+   "onTime": 1972,
+   "early": 172,
+   "late": 305,
+   "worst": 2
+  },
+  "T2": {
+   "calls": 1890,
+   "onTime": 1653,
+   "early": 164,
+   "late": 73,
+   "worst": 1
+  },
+  "T3": {
+   "calls": 1339,
+   "onTime": 1149,
+   "early": 97,
+   "late": 93,
+   "worst": 1
+  }
+ }
+}

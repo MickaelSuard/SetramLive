@@ -1,11 +1,20 @@
-import { Gauge, X } from 'lucide-react'
-import type { StaticNetwork, Vehicle } from '../types/transit'
+import { Armchair, Gauge, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import type { StaticNetwork, TripStop, Vehicle } from '../types/transit'
 import type { LiveTrip } from '../utils/livePassages'
+import type { Held } from '../utils/service'
 import { minutesLate, punctuality } from '../utils/punctuality'
+import { linesAt } from '../utils/connections'
+import type { Ride } from '../utils/ride'
 import { formatAge, formatSpeed, formatTime, formatWait } from '../utils/time'
 import { tripStopTimes } from '../utils/timetable'
 import { Delay } from './Delay'
+import { LineDots } from './LineDots'
 import { RouteBadge } from './RouteBadge'
+import { ShareButton } from './ShareButton'
+import { StopCards } from './StopCards'
+import { AlertNotes, TroubleBrief } from './Trouble'
+import type { Troubles } from './Trouble'
 
 export function VehicleHead({ vehicle, searching, late, departure, brief, onClose }: { vehicle?: Vehicle; searching?: boolean; late?: number; departure?: number; brief?: boolean; onClose: () => void }) {
   const tram = vehicle?.route?.type === 'Tram'
@@ -19,43 +28,63 @@ export function VehicleHead({ vehicle, searching, late, departure, brief, onClos
         <h2>{vehicle ? vehicle.destination ?? vehicle.route?.longName ?? 'Sans ligne' : searching ? 'Recherche…' : 'Véhicule introuvable'}</h2>
         {vehicle && <p data-lost={vehicle.signalLost}>{tram ? 'Tram' : 'Bus'} {vehicle.label}{state && ` · ${state}`}{late !== undefined && <> · <Delay minutes={late} /></>}</p>}
       </div>
+      {vehicle && !brief && <ShareButton selection={{ kind: 'vehicle', id: vehicle.id }} title={`${tram ? 'Tram' : 'Bus'} ${vehicle.route?.shortName ?? vehicle.label}${vehicle.destination ? ` vers ${vehicle.destination}` : ''}`} />}
       <button type="button" className="icon-button" aria-label="Fermer la fiche véhicule" onClick={onClose}><X size={20} aria-hidden="true" /></button>
     </div>
   )
 }
 
-type VehicleSheetProps = { vehicle?: Vehicle; searching?: boolean; network?: StaticNetwork; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectStop: (stopId: string) => void; onCab?: () => void }
+type VehicleSheetProps = Troubles & { vehicle?: Vehicle; searching?: boolean; network?: StaticNetwork; held?: Held; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectStop: (stopId: string) => void; onCab?: () => void; /** Set while the visitor is in this very vehicle. */ ride: Ride | null; arrival?: number; onRide: (stop: TripStop) => void }
 
-export function VehicleSheet({ onCab, searching, ...props }: VehicleSheetProps) {
+export function VehicleSheet({ onCab, searching, ride, arrival, onRide, held, ...props }: VehicleSheetProps) {
+  const [choosing, setChoosing] = useState(false)
   if (!props.vehicle) return <p className="empty">{searching ? 'Recherche du véhicule…' : 'Ce véhicule n’envoie plus sa position.'}</p>
   return (
     <>
       {props.vehicle.unplaced && <p className="notice">Position imprécise : il n’est pas affiché sur la carte pour l’instant.</p>}
-      {onCab && !props.vehicle.signalLost && !props.vehicle.unplaced && <button type="button" className="cab-entry" onClick={onCab}><Gauge size={20} aria-hidden="true" /> Vue conducteur</button>}
-      <NextStops {...props} vehicle={props.vehicle} />
+      {props.vehicle.route && <AlertNotes alerts={props.alerts} routeIds={[props.vehicle.route.id]} />}
+      {held && <p className="notice" role="status">Il n’avance plus depuis {held.minutes} min, vers {held.name}.</p>}
+      {props.vehicle.route && props.network && <TroubleBrief network={props.network} routeIds={[props.vehicle.route.id]} troubles={props.troubles} />}
+      {!props.vehicle.signalLost && !props.vehicle.unplaced && (
+        <div className="cab-entries">
+          {onCab && <button type="button" className="cab-entry" onClick={onCab}><Gauge size={20} aria-hidden="true" /> Vue conducteur</button>}
+          {props.vehicle.tripId && Boolean(props.vehicle.upcomingStops?.length) && <button type="button" className="cab-entry quiet" aria-pressed={choosing} onClick={() => setChoosing(!choosing)}><Armchair size={20} aria-hidden="true" /> {choosing ? 'Annuler' : ride ? 'Changer d’arrêt' : 'Je suis à bord'}</button>}
+        </div>
+      )}
+      {choosing && <p className="notice plain" role="status">Touche l’arrêt où tu descends. L’appli sonnera un arrêt avant, tant qu’elle reste ouverte à l’écran.</p>}
+      {ride && !choosing && props.network && arrival !== undefined && <OnArrival ride={ride} arrival={arrival} network={props.network} troubles={props.troubles} live={props.live} onSelectStop={props.onSelectStop} />}
+      <NextStops {...props} vehicle={props.vehicle} goal={ride?.stop.sequence} onChoose={choosing ? (stop) => { setChoosing(false); onRide(stop) } : undefined} />
     </>
   )
 }
 
-function NextStops({ vehicle, network, live, now, onSelectStop }: Omit<VehicleSheetProps, 'vehicle' | 'searching' | 'onCab'> & { vehicle: Vehicle }) {
+const NEXT_DEPARTURES_AFTER = 60
+/** What can be caught when getting off. */
+function OnArrival({ ride, arrival, network, troubles, live, onSelectStop }: { ride: Ride; arrival: number; network: StaticNetwork; troubles: Troubles['troubles']; live: ReadonlyMap<string, LiveTrip>; onSelectStop: (stopId: string) => void }) {
+  // A minute is close enough, and saves looking them up again at each prediction.
+  const at = Math.floor(arrival / 60) * 60 + NEXT_DEPARTURES_AFTER, stop = network.stopsById[ride.stop.stationId], stops = useMemo(() => stop ? [{ stop }] : [], [stop])
+  return stop && <section className="my-stops" aria-label="À l’arrivée"><h3 className="section-title">À ton arrivée, vers {formatTime(arrival)}</h3><StopCards stops={stops} network={network} troubles={troubles} live={live} now={at} onSelect={onSelectStop} /></section>
+}
+
+function NextStops({ vehicle, network, live, now, goal, onSelectStop, onChoose }: Pick<VehicleSheetProps, 'network' | 'live' | 'now' | 'onSelectStop'> & { vehicle: Vehicle; goal?: number; onChoose?: (stop: TripStop) => void }) {
   if (!vehicle.upcomingStops) return <p className="empty">{network ? 'Ce véhicule n’indique pas sa course : ses prochains arrêts ne sont pas connus.' : 'Chargement des arrêts…'}</p>
   if (!vehicle.upcomingStops.length) return <p className="empty">Fin de parcours.</p>
   const pattern = vehicle.tripId ? network?.tripStopsByTripId[vehicle.tripId] ?? [] : []
   const update = vehicle.tripId ? live.get(vehicle.tripId) : undefined
   const times = network && vehicle.tripId ? tripStopTimes(network, vehicle.tripId, now, update) : []
   const first = pattern.length - vehicle.upcomingStops.length
-  const predicted = times.slice(first).some((time) => time?.live)
+  const predicted = times.slice(first).some((time) => time?.live), doubt = times.slice(first).some((time) => time?.doubt)
   return (
     <section aria-label="Prochains arrêts">
-      <h3 className="section-title">Prochains arrêts <Source live={predicted} /></h3>
+      <h3 className="section-title">{onChoose ? 'Où descends-tu ?' : 'Prochains arrêts'} {doubt && !predicted ? <span className="source" data-live="false">Heures non confirmées</span> : <Source live={predicted} />}</h3>
       <ol className="stops" style={{ '--line': vehicle.route?.color } as React.CSSProperties}>
         {vehicle.upcomingStops.map((stop, i) => {
           const time = times[first + i]
           const late = minutesLate(time)
           return (
-            <li key={`${stop.sequence}:${stop.stopId}`}>
-              <button type="button" onClick={() => onSelectStop(stop.stationId)}>
-                <span className="stop-name">{stop.name}</span>
+            <li key={`${stop.sequence}:${stop.stopId}`} data-goal={goal === stop.sequence}>
+              <button type="button" onClick={() => onChoose ? onChoose(stop) : onSelectStop(stop.stationId)}>
+                <span className="stop-name">{stop.name}{goal === stop.sequence && <small className="goal">Tu descends ici</small>}{network && <LineDots routes={linesAt(network, stop.stationId, now, vehicle.route?.id)} />}</span>
                 {time?.skipped ? <span className="stop-time"><small>non desservi</small></span> : time && (
                   <span className="stop-time" data-live={time.live}>
                     {i < 4 && formatWait(time.dueAt, now) && <small>{formatWait(time.dueAt, now)}</small>}

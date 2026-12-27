@@ -4,7 +4,7 @@ import test from 'node:test'
 import { packNetwork, simplify, unpackNetwork } from '../src/utils/networkPack.ts'
 
 const stop = (id, name, lng, parentStation) => ({ id, code: undefined, name, lat: 48, lng, locationType: parentStation ? '0' : '1', parentStation, ...(parentStation ? { parentStationName: name } : {}), routeIds: [], transportTypes: [] })
-const stops = [stop('A', 'Gares', .19), stop('B', 'Université', .2), stop('a1', 'Gares', .19, 'A'), stop('b1', 'Université', .2, 'B')]
+const stops = [{ ...stop('A', 'Gares', .19), wheelchair: true }, stop('B', 'Université', .2), { ...stop('a1', 'Gares', .19, 'A'), wheelchair: false }, stop('b1', 'Université', .2, 'B')]
 const calls = [{ stopId: 'a1', stationId: 'A', sequence: 1, name: 'Gares', headsign: 'Université' }, { stopId: 'b1', stationId: 'B', sequence: 4, name: 'Université', headsign: undefined }]
 const route = { id: 'T1', shortName: 'T1', longName: 'T1', color: '#E4151E', textColor: '#FFFFFF', type: 'Tram', sortOrder: 1 }
 const trip = (id, timesAt) => ({ id, routeId: 'T1', serviceId: 'S', shapeId: 'V', headsign: 'Université', directionId: 0, timesAt })

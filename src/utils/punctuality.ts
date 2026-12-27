@@ -15,7 +15,8 @@ export function punctuality(minutes: number): 'late' | 'early' | 'onTime' {
 
 export function formatDelay(minutes: number) {
   const state = punctuality(minutes)
-  return state === 'late' ? `${minutes} min de retard` : state === 'early' ? `${-minutes} min d’avance` : 'à l’heure'
+  const late = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
+  return state === 'late' ? `${late} de retard` : state === 'early' ? `${-minutes} min d’avance` : 'à l’heure'
 }
 
 /** When a vehicle waiting at its first stop leaves, if that is still to come. */

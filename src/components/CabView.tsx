@@ -2,6 +2,7 @@ import { RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { CabScene } from '../cab/scene'
+import { useAir } from '../hooks/useAir'
 import type { AnimatedVehicle } from '../hooks/useAnimatedVehicles'
 import type { StaticNetwork } from '../types/transit'
 import { AHEAD, cabAngle, turnHead } from '../utils/cabCamera'
@@ -27,7 +28,7 @@ export default function CabView({ vehicles, id, network, late, departure, onExit
   const [turned, setTurned] = useState(false)
   const [touched, setTouched] = useState(false)
   const [speed, setSpeed] = useState(0)
-  const vehicle = vehicles.find((one) => one.id === id)
+  const vehicle = vehicles.find((one) => one.id === id), air = useAir()
 
   useEffect(() => { head.current = AHEAD; losses.current = 0 }, [id])
   useEffect(() => {
@@ -67,7 +68,7 @@ export default function CabView({ vehicles, id, network, late, departure, onExit
       surface.remove()
     }
   }, [id, round])
-  useEffect(() => { scene.current?.update({ vehicles, id, network, late, time: formatTime(clockNow() / 1000) }) }, [vehicles, id, late, network, round])
+  useEffect(() => { scene.current?.update({ vehicles, id, network, late, time: formatTime(clockNow() / 1000), air }) }, [vehicles, id, late, network, round, air])
   useEffect(() => {
     const leave = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') onExit() }
     document.addEventListener('keydown', leave)
@@ -118,7 +119,7 @@ export default function CabView({ vehicles, id, network, late, departure, onExit
         <p>{{ loading: 'Installation en cabine…', back: 'La vue revient…', lost: 'La vue s’est coupée.', broken: 'Cet appareil ne peut pas afficher la vue conducteur.' }[status]}</p>
         {status === 'lost' && <button type="button" onClick={() => { losses.current = 1; setStatus('back'); setRound((count) => count + 1) }}>Réessayer</button>}
       </div>}
-      <small className="cab-credits">© IGN · © OpenStreetMap</small>
+      <small className="cab-credits"><a href="https://geoservices.ign.fr/" target="_blank" rel="noreferrer">© IGN</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap</a> · <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Météo Open-Meteo</a> <a href="https://creativecommons.org/licenses/by/4.0/deed.fr" target="_blank" rel="noreferrer">CC BY 4.0</a></small>
     </div>
   )
 }

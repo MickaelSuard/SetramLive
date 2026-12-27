@@ -6,7 +6,10 @@ export type PassageFeed = { header?: { timestamp?: Numeric }; entity?: Array<{ i
 } | null }> }
 
 export type LiveStop = { stopId: string; dueAt?: number; skipped: boolean }
-export type LiveTrip = { tripId: string; routeId?: string; canceled: boolean; stops: LiveStop[] }
+export type LiveTrip = { tripId: string; routeId?: string; canceled: boolean; stops: LiveStop[]; /** Nothing shows that it runs: see `readService`. */ silent?: boolean; /** Index in its stop list from which its times are anyone's guess. */ doubtFrom?: number }
+
+/** Older than this, a prediction says less than the timetable. Most trips are only told again when something changes. */
+const WORN_S = 1_800
 
 /** Explicit predictions per trip, in travel order. A stale feed yields nothing rather than outdated times. */
 export function collectLiveTrips(feed: PassageFeed, now: number): Map<string, LiveTrip> {
@@ -17,9 +20,9 @@ export function collectLiveTrips(feed: PassageFeed, now: number): Map<string, Li
     const update = entity.tripUpdate
     const trip = update?.trip
     if (entity.isDeleted || !trip?.tripId) continue
-    const updatedAt = Number(update?.timestamp ?? 0)
-    if (updatedAt > 0 && (updatedAt < now - 120 || updatedAt > now + 60)) continue
-    const canceled = ['3', '7', 'CANCELED', 'DELETED'].includes(String(trip.scheduleRelationship ?? 0))
+    const canceled = ['3', '7', 'CANCELED', 'DELETED'].includes(String(trip.scheduleRelationship ?? 0)), updatedAt = Number(update?.timestamp ?? 0)
+    // A cancellation is stamped once and stands until the end; a prediction wears out.
+    if (!canceled && updatedAt > 0 && (updatedAt < now - WORN_S || updatedAt > now + 60)) continue
     const stops = (update?.stopTimeUpdate ?? []).flatMap((stop): LiveStop[] => {
       if (!stop.stopId) return []
       const status = String(stop.scheduleRelationship ?? 0)

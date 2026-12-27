@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupPassages, runsOn, serviceDay, stopPassages, tripStopTimes } from '../src/utils/timetable.ts'
+import { collectLiveTrips } from '../src/utils/livePassages.ts'
+import { groupPassages, nextPassages, runsOn, serviceDay, stopPassages, trustedStops, tripStopTimes } from '../src/utils/timetable.ts'
 
 const at = iso => Date.parse(iso) / 1000
 const h = (hours, minutes = 0) => hours * 3600 + minutes * 60
@@ -68,4 +69,40 @@ test('les passages sont regroupés par ligne et destination, trois au plus', () 
   const passage = (dueAt, headsign) => ({ tripId: String(dueAt), routeId: 'T1', headsign, dueAt, live: false })
   const groups = groupPassages([passage(1, 'Nord'), passage(2, 'Sud'), passage(3, 'Nord'), passage(4, 'Nord'), passage(5, 'Nord')])
   assert.deepEqual(groups.map(g => [g.headsign, g.passages.map(p => p.dueAt)]), [['Nord', [1, 3, 4]], ['Sud', [2]]])
+})
+
+test('le dernier départ de la nuit est connu, sans compter demain ni une course supprimée', () => {
+  const n = network([{ id: 'soir', times: [h(22), h(22, 10), h(22, 20)] }, { id: 'nuit', times: [h(24, 30), h(24, 40), h(24, 50)] }]), now = at('2026-12-23T20:00:00Z')
+  assert.equal(nextPassages(n, 'b', now, new Map())[0].last.dueAt, at('2026-12-23T23:40:00Z'))
+  assert.equal(nextPassages(n, 'b', now, live('nuit', undefined, { canceled: true, stops: [] }))[0].last.dueAt, at('2026-12-23T21:10:00Z'))
+  assert.equal(nextPassages(n, 'b', at('2026-12-23T23:50:00Z'), new Map())[0].last, undefined, 'plus rien cette nuit')
+})
+
+test('une prévision à rebours du trajet est refaite avec le retard des arrêts voisins', () => {
+  const n = network([{ id: 't', times: [h(10), h(10, 10), h(10, 20)] }]), told = (...times) => ({ tripId: 't', routeId: 'T1', canceled: false, stops: times.map((time, k) => ({ stopId: 'abc'[k], dueAt: at(`2026-12-23T${time}:00Z`), skipped: false })) })
+  const read = (...times) => trustedStops(n, 't', told(...times)).map(({ dueAt }) => new Date(dueAt * 1000).toISOString().slice(11, 16))
+  // Comme vu dans le flux : le terminus annoncé une heure avant l’arrêt qui le précède.
+  assert.deepEqual(read('09:00', '09:10', '08:09'), ['09:00', '09:10', '09:20'])
+  assert.deepEqual(read('09:30', '08:10', '09:50'), ['09:30', '09:40', '09:50'], 'en retard de 30 min partout, donc ici aussi')
+  assert.deepEqual(read('10:30', '09:12', '09:22'), ['09:02', '09:12', '09:22'], 'le premier est le faux')
+  assert.deepEqual(read('10:00', '10:10', '10:20'), ['10:00', '10:10', '10:20'], 'une heure de retard partout reste crue')
+})
+
+test('trois départs supprimés de suite ne cachent pas ceux qui roulent', () => {
+  const passage = (dueAt, canceled) => ({ tripId: String(dueAt), routeId: 'T1', headsign: 'Nord', dueAt, live: false, ...(canceled ? { canceled } : {}) })
+  assert.deepEqual(groupPassages([1, 2, 3].map((k) => passage(k, true)).concat([4, 5, 6, 7].map((k) => passage(k))))[0].passages.map(({ dueAt }) => dueAt), [1, 2, 3, 4, 5, 6])
+})
+
+test('le dernier départ dont personne n’a de nouvelles est dit, même s’il n’y en a plus d’autre', () => {
+  const n = network([{ id: 'soir', times: [h(22), h(22, 10), h(22, 20)] }]), now = at('2026-12-23T21:05:00Z'), silent = new Map([['soir', { tripId: 'soir', routeId: 'T1', canceled: false, stops: [], silent: true }]])
+  const [group] = nextPassages(n, 'b', now, silent)
+  assert.deepEqual([group.silent.map(({ dueAt }) => dueAt), group.passages[0].dueAt, group.last], [[at('2026-12-23T21:10:00Z')], at('2026-12-24T21:10:00Z'), undefined])
+  const once = network([{ id: 'soir', times: [h(22), h(22, 10), h(22, 20)], service: 'jour' }], { jour: { ...everyDay, endDate: '20261223' } }), [only] = nextPassages(once, 'b', now, silent)
+  assert.deepEqual([only.silent.length, only.passages], [1, []])
+})
+
+test('une course supprimée le reste, même annoncée une seule fois il y a longtemps', () => {
+  const now = at('2026-12-23T09:00:00Z'), feed = (scheduleRelationship, age) => ({ header: { timestamp: now }, entity: [{ tripUpdate: { trip: { tripId: 't', scheduleRelationship }, timestamp: now - age, stopTimeUpdate: [] } }] })
+  assert.equal(collectLiveTrips(feed('CANCELED', 7200), now).get('t').canceled, true)
+  assert.deepEqual([collectLiveTrips(feed(0, 600), now).size, collectLiveTrips(feed(0, 3600), now).size], [1, 0])
 })

@@ -17,7 +17,7 @@ test('aucun retard n’est inventé sans prévision, ni pour un arrêt non desse
 })
 test('une minute de retard reste à l’heure, une minute d’avance se signale', () => {
   assert.deepEqual([-1, 0, 1, 2].map(punctuality), ['early', 'onTime', 'onTime', 'late'])
-  assert.deepEqual([-2, 1, 5].map(formatDelay), ['2 min d’avance', 'à l’heure', '5 min de retard'])
+  assert.deepEqual([-2, 1, 5, 62].map(formatDelay), ['2 min d’avance', 'à l’heure', '5 min de retard', '1 h 02 de retard'])
 })
 test('au premier arrêt, le départ à venir est annoncé ; jamais un départ passé', () => {
   const stops = [{ stopId: 'a', sequence: 1 }, { stopId: 'b', sequence: 2 }, { stopId: 'c', sequence: 3 }], ten = Date.UTC(2026, 11, 24, 9) / 1000

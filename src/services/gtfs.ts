@@ -180,6 +180,7 @@ function parseStops(csv: string): Stop[] {
       lng: Number(row.stop_lon),
       locationType: row.location_type?.trim() || '0',
       parentStation: row.parent_station?.trim() || undefined,
+      ...(/^[12]$/.test(row.wheelchair_boarding?.trim() ?? '') ? { wheelchair: row.wheelchair_boarding!.trim() === '1' } : {}),
       routeIds: [],
       transportTypes: [],
     }))

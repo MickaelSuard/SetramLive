@@ -5,6 +5,7 @@ import type { Block } from '../utils/buildings'
 import { AHEAD, cabAngle, glide } from '../utils/cabCamera'
 import type { CabView, Look } from '../utils/cabCamera'
 import { fetchAgain } from '../utils/persist'
+import type { Air } from '../utils/sky'
 import { heightAt, LAND_STRIDE, landIndex } from '../utils/relief'
 import { cellMetres, closest, GROUND_PASSES, GROUND_STRIDE, kerbBerth, laneShift, nearestStreet, PLATFORM, platformBerth, slab } from '../utils/streets'
 import type { Point, Street, Tree } from '../utils/streets'
@@ -16,9 +17,9 @@ import type { Matrix } from './math'
 import { STUFF, STUFF_SIZE } from './materials'
 import { busCab, busStop, deck, lamp, Paint, PAINT_STRIDE, platform, tramCab, trees, vehicleMesh, wirePole } from './models'
 import type { Cab, Mesh, Spot } from './models'
-import { servicePicture, speedPicture, stopPicture } from './pictures'
+import { glowPicture, servicePicture, speedPicture, stopPicture } from './pictures'
 import type { Dash } from './pictures'
-import { BUILDING_SHADER, DEPTH_SHADER, FENCE_SHADER, GROUND_SHADER, LAND_SHADER, PAINT_SHADER, PANEL_SHADER, SKY, TREE_SHADER } from './shaders'
+import { BUILDING_SHADER, DEPTH_SHADER, FENCE_SHADER, GROUND_SHADER, LAND_SHADER, PAINT_SHADER, PANEL_SHADER, RAIN_SHADER, SKY, TREE_SHADER } from './shaders'
 
 /** Metres. What the haze leaves visible, what is kept loaded, and where trees, poles and stops are drawn. */
 const SIGHT = 480
@@ -40,7 +41,7 @@ type Program = { program: WebGLProgram; at: (name: string) => WebGLUniformLocati
 type Footing = { z: number; slope: number }
 type Label = { texture: WebGLTexture; spot: Spot; chosen: boolean }
 type Neighbour = { vehicle: AnimatedVehicle; view?: CabView; shift: number; footing: Footing }
-export type CabState = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; time: string }
+export type CabState = { vehicles: readonly AnimatedVehicle[]; id: string; network?: StaticNetwork; late?: number; time: string; air: Air }
 
 const ATTRIBUTES = ['a_pos', 'a_normal', 'a_colour', 'a_uv', 'a_params', 'a_kind', 'a_tree', 'a_crown']
 const RADIAN = Math.PI / 180
@@ -48,7 +49,7 @@ const RADIAN = Math.PI / 180
 /** The street as the driver sees it, and the cab around. Draws only when something has changed. */
 export class CabScene {
   private gl: WebGL2RenderingContext
-  private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'fences' | 'paint' | 'trees' | 'panel' | 'depth', Program>
+  private programs: Record<'sky' | 'land' | 'ground' | 'walls' | 'fences' | 'paint' | 'trees' | 'panel' | 'rain' | 'depth', Program>
   private canvas: HTMLCanvasElement
   private network?: StaticNetwork
   /** Where the way ahead was last told: it says which bridges are taken and which are passed below. */
@@ -93,6 +94,11 @@ export class CabScene {
   private missed = new Map<string, { tries: number; at: number }>()
   private forests: Array<Part & { instances: WebGLBuffer; trees: number; index: number }> = []
   private labels: Label[] = []
+  /** Heads of the street lamps around. */
+  private bulbs: Spot[] = []
+  /** Halo of a lamp, of headlights and of tail lights. */
+  private glows: WebGLTexture[]
+  private still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   private names = new Map<string, WebGLTexture>()
   private models = new Map<string, Part>()
   private neighbours = new Map<string, Neighbour>()
@@ -124,7 +130,7 @@ export class CabScene {
       const places = new Map<string, WebGLUniformLocation | null>()
       return { program, at: (name) => { if (!places.has(name)) places.set(name, gl.getUniformLocation(program, name)); return places.get(name)! } }
     }
-    this.programs = { sky: compile(SKY), land: compile(LAND_SHADER), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), fences: compile(FENCE_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), depth: compile(DEPTH_SHADER) }
+    this.programs = { sky: compile(SKY), land: compile(LAND_SHADER), ground: compile(GROUND_SHADER), walls: compile(BUILDING_SHADER), fences: compile(FENCE_SHADER), paint: compile(PAINT_SHADER), trees: compile(TREE_SHADER), panel: compile(PANEL_SHADER), rain: compile(RAIN_SHADER), depth: compile(DEPTH_SHADER) }
     this.bare = gl.createVertexArray()
     this.mesh = gl.createBuffer()
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.mesh)
@@ -166,6 +172,7 @@ export class CabScene {
     gl.activeTexture(gl.TEXTURE1)
     gl.bindTexture(gl.TEXTURE_2D, this.blank)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4))
+    this.glows = ['255,196,120', '255,244,222', '255,48,34'].map((tint) => this.picture(glowPicture(tint)))
     this.raf = requestAnimationFrame(this.tick)
   }
 
@@ -409,9 +416,14 @@ export class CabScene {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lists[forest.index]), gl.DYNAMIC_DRAW)
     })
 
+    this.bulbs = []
     for (const tile of tiles) {
       const [cx, cy] = this.corner(tile)
-      for (const [x, y, angle] of tile.lamps) if (Math.hypot(x + cx, y + cy) < DETAIL * .8 && free(x + cx, y + cy)) lamp(paint.from(x + cx, y + cy, level(x + cx, y + cy), angle))
+      for (const [x, y, angle] of tile.lamps) if (Math.hypot(x + cx, y + cy) < DETAIL * .8 && free(x + cx, y + cy)) {
+        const foot = level(x + cx, y + cy)
+        lamp(paint.from(x + cx, y + cy, foot, angle))
+        this.bulbs.push([x + cx + Math.sin(angle) * 1.6, y + cy + Math.cos(angle) * 1.6, foot + 6.85])
+      }
     }
     for (const tile of tiles) for (const { line, width } of tile.decks) {
       const [x, y] = this.corner(tile), here = line.map((p): Spot => [p[0] + x, p[1] + y, p[2]])
@@ -550,11 +562,11 @@ export class CabScene {
     for (const id of this.neighbours.keys()) if (!this.state!.vehicles.some((other) => other.id === id)) this.neighbours.delete(id)
 
     const { clientWidth, clientHeight } = this.canvas
-    const key = `${eye.map((v) => v.toFixed(3))},${slope.toFixed(4)},${view.bearing.toFixed(2)},${this.head.yaw.toFixed(4)},${this.head.pitch.toFixed(4)},${this.version},${this.steering.toFixed(1)},${clientWidth},${clientHeight},${this.sharpness}`
+    const key = `${eye.map((v) => v.toFixed(3))},${slope.toFixed(4)},${view.bearing.toFixed(2)},${this.head.yaw.toFixed(4)},${this.head.pitch.toFixed(4)},${this.version},${this.steering.toFixed(1)},${clientWidth},${clientHeight},${this.sharpness},${this.state!.air.rain && !this.still ? Math.floor(time / 33) : 0}`
     if (key === this.drawn || !clientWidth || !clientHeight) { this.pace = { frames: 0, spent: 0 }; return }
     this.drawn = key
     this.keepPace(elapsed)
-    this.draw(eye, heading, slope, clientWidth, clientHeight)
+    this.draw(eye, heading, slope, clientWidth, clientHeight, time)
   }
 
   private get sharpness() { return Math.min(window.devicePixelRatio || 1, EASE[this.ease].sharp) }
@@ -568,14 +580,27 @@ export class CabScene {
     this.pace = { frames: 0, spent: 0 }
   }
 
-  private draw(eye: Spot, heading: number, slope: number, width: number, height: number) {
+  private draw(eye: Spot, heading: number, slope: number, width: number, height: number, time: number) {
     const { gl, programs, shadow, canvas } = this, w = Math.round(width * this.sharpness), h = Math.round(height * this.sharpness)
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h }
     const angle = cabAngle(w / h), turn = heading + this.head.yaw
     // The driver leans with the vehicle: the head turns within the cab, and the cab follows the slope.
     const seat = pitched(0, 0, 0, heading, slope), head = multiply(gaze(this.head.yaw, this.head.pitch), undone(seat)), own = axes(this.head.yaw, this.head.pitch), [right, up, ahead] = [own.right, own.up, own.ahead].map((way) => aimed(seat, way))
     const outside = moved(multiply(perspective(angle, w / h, .35, 900), head), -eye[0], -eye[1], -eye[2])
-    const start = ({ program, at }: Program) => { gl.useProgram(program); gl.uniform1i(at('u_shadow'), 0); gl.uniform1i(at('u_stuff'), 3); gl.uniform3f(at('u_eye'), ...eye); gl.uniformMatrix4fv(at('u_matrix'), false, outside); gl.uniformMatrix4fv(at('u_sun'), false, shadow.sun) }
+    const { night, cloud, rain } = this.state!.air
+    // The lamps that matter are those ahead.
+    const front = [eye[0] + Math.sin(turn) * 16, eye[1] + Math.cos(turn) * 16], bulbs = night > .01 ? [...this.bulbs].sort((a, b) => Math.hypot(a[0] - front[0], a[1] - front[1]) - Math.hypot(b[0] - front[0], b[1] - front[1])) : []
+    const lamps = new Float32Array(32)
+    bulbs.slice(0, 8).forEach((bulb, k) => lamps.set([bulb[0] - eye[0], bulb[1] - eye[1], bulb[2] - eye[2], 1], k * 4))
+    const breathe = ({ at }: Program) => { gl.uniform3f(at('u_air'), night, cloud, rain) }
+    const start = (one: Program) => {
+      const { program, at } = one
+      gl.useProgram(program)
+      breathe(one)
+      gl.uniform3f(at('u_beam'), Math.sin(heading) * .996, Math.cos(heading) * .996, -.087)
+      gl.uniform4fv(at('u_lamps'), lamps)
+ gl.uniform1i(at('u_shadow'), 0); gl.uniform1i(at('u_stuff'), 3); gl.uniform3f(at('u_eye'), ...eye); gl.uniformMatrix4fv(at('u_matrix'), false, outside); gl.uniformMatrix4fv(at('u_sun'), false, shadow.sun)
+    }
     const inTile = ({ at }: Program, tile: Tile) => {
       const [x, y] = this.corner(tile)
       gl.uniform3f(at('u_eye'), eye[0] - x, eye[1] - y, eye[2])
@@ -665,6 +690,7 @@ export class CabScene {
     gl.depthMask(false)
     gl.bindVertexArray(this.bare)
     gl.useProgram(programs.sky.program)
+    breathe(programs.sky)
     const tall = Math.tan(angle / 2)
     gl.uniform3f(programs.sky.at('u_right'), right[0] * broad, right[1] * broad, right[2] * broad)
     gl.uniform3f(programs.sky.at('u_up'), up[0] * tall, up[1] * tall, up[2] * tall)
@@ -699,6 +725,24 @@ export class CabScene {
     for (const { texture, spot, far, chosen } of seen) {
       const size = (chosen ? 2.6 : 2) * Math.max(.8, far / (chosen ? 17 : 24)), high = size * 200 / 640
       hang(texture, [spot[0] - flat[0] * size / 2, spot[1] - flat[1] * size / 2, spot[2] + high], [flat[0] * size, flat[1] * size, 0], [0, 0, -high])
+    }
+    if (night > .15) {
+      // Halos add their light to what is behind them.
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE)
+      const rise = aimed(seat, own.up), wide = aimed(seat, own.right), halo = (picture: WebGLTexture, [x, y, z]: Spot, size: number) => hang(picture, [x - (wide[0] - rise[0]) * size / 2, y - (wide[1] - rise[1]) * size / 2, z - (wide[2] - rise[2]) * size / 2], [wide[0] * size, wide[1] * size, wide[2] * size], [-rise[0] * size, -rise[1] * size, -rise[2] * size])
+      for (const bulb of bulbs.slice(0, 26)) halo(this.glows[0], bulb, 1.5 + night)
+      for (const { x, y, z, angle, length } of neighbours) {
+        const s = Math.sin(angle), c = Math.cos(angle), towards = (eye[0] - x) * s + (eye[1] - y) * c > 0 ? 1 : -1, reach = (length / 2 + .15) * towards
+        for (const side of [-.85, .85]) halo(this.glows[towards > 0 ? 1 : 2], [x + s * reach + c * side, y + c * reach - s * side, z + .85], towards > 0 ? 1.5 : .8)
+      }
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    }
+    if (rain) {
+      gl.useProgram(programs.rain.program)
+      breathe(programs.rain)
+      gl.uniform3f(programs.rain.at('u_fall'), this.still ? 0 : time / 1_000 % 600, h, 0)
+      gl.bindVertexArray(this.bare)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
     gl.depthMask(true)
     gl.depthRange(0, 1)

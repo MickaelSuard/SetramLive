@@ -17,6 +17,8 @@ export type Stop = LatLng & {
   locationType: '0' | '1' | string
   parentStation?: string
   parentStationName?: string
+  /** Whether a wheelchair can board, where the operator says so. */
+  wheelchair?: boolean
   routeIds: string[]
   transportTypes: Array<Route['type']>
 }

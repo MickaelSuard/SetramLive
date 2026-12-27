@@ -1,5 +1,7 @@
 import * as GtfsRealtimeBindings from 'gtfs-realtime-bindings'
-import { TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL } from '../constants/endpoints'
+import { ALERTS_URL, TRIP_UPDATES_URL, VEHICLE_POSITIONS_URL } from '../constants/endpoints'
+import { readAlerts } from '../utils/alerts'
+import type { AlertFeed } from '../utils/alerts'
 import { clockNow } from '../utils/clock'
 import { collectLiveTrips } from '../utils/livePassages'
 import type { PassageFeed } from '../utils/livePassages'
@@ -59,6 +61,12 @@ export async function fetchLiveTrips(signal: AbortSignal) {
   if (!response.ok) throw new Error(`Horaires temps réel indisponibles (${response.status})`)
   const data = gtfsRoot.transit_realtime.FeedMessage.decode(new Uint8Array(await response.arrayBuffer())) as unknown as PassageFeed
   return collectLiveTrips(data, clockNow() / 1000)
+}
+
+export async function fetchAlerts(signal: AbortSignal) {
+  const response = await fetch(ALERTS_URL, { cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) })
+  if (!response.ok) throw new Error(`Annonces indisponibles (${response.status})`)
+  return readAlerts(gtfsRoot.transit_realtime.FeedMessage.decode(new Uint8Array(await response.arrayBuffer())) as unknown as AlertFeed, clockNow() / 1000)
 }
 
 export async function fetchVehiclePositions(network?: StaticNetwork): Promise<RealtimeSnapshot> {

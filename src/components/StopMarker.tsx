@@ -26,8 +26,8 @@ export const StopMarker = memo(function StopMarker({
         html: `<span class="setram-stop-dot setram-stop-dot--${kind} ${
           detailed ? 'setram-stop-dot--detailed' : ''
         } ${selected ? 'setram-stop-dot--selected' : ''}"></span>`,
-        iconSize: [32, 32],
-        iconAnchor: [16, 16],
+        iconSize: [44, 44],
+        iconAnchor: [22, 22],
       }),
     [detailed, kind, selected],
   )

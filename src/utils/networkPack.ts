@@ -8,7 +8,7 @@ import type { LatLng, Route, ServiceCalendar, StaticNetwork, Stop, TripInfo, Tri
 type Pack = {
   /** SHA-256 of the archive it was made from. */
   source: string
-  stops: Array<[id: string, name: string, lat: number, lng: number, type: string, parent: number, code: string | 0]>
+  stops: Array<[id: string, name: string, lat: number, lng: number, type: string, parent: number, code: string | 0, wheelchair?: 0 | 1]>
   routes: Route[]
   shapes: Array<[id: string, routeId: string, rails: 0 | 1, steps: number[]]>
   services: Record<string, ServiceCalendar>
@@ -53,7 +53,10 @@ export function packNetwork(network: StaticNetwork, source: string) {
   }
   const pack: Pack = {
     source, routes: network.routes, services: network.timetable.services, headsigns: headsigns.list, patterns: patterns.list, runs: runs.list, trips,
-    stops: network.stops.map(({ id, name, lat, lng, locationType, parentStation, code }) => [id, name, lat, lng, locationType, parentStation ? stopAt.get(parentStation) ?? -1 : -1, code ?? 0]),
+    stops: network.stops.map(({ id, name, lat, lng, locationType, parentStation, code, wheelchair }): Pack['stops'][number] => {
+      const parent = parentStation ? stopAt.get(parentStation) ?? -1 : -1
+      return wheelchair === undefined ? [id, name, lat, lng, locationType, parent, code ?? 0] : [id, name, lat, lng, locationType, parent, code ?? 0, wheelchair ? 1 : 0]
+    }),
     shapes: network.shapes.map(({ id, routeId, mappedRails, points }) => {
       let lat = 0, lng = 0
       return [id, routeId, mappedRails ? 1 : 0, simplify(points, .5).flatMap((p) => { const step = [Math.round(p.lat * FINE) - lat, Math.round(p.lng * FINE) - lng]; lat += step[0]; lng += step[1]; return step })]
@@ -64,7 +67,7 @@ export function packNetwork(network: StaticNetwork, source: string) {
 
 export function unpackNetwork(bytes: Uint8Array): { source: string; network: Omit<StaticNetwork, 'stationStops'> } {
   const pack: Pack = JSON.parse(strFromU8(gunzipSync(bytes)))
-  const stops: Stop[] = pack.stops.map(([id, name, lat, lng, locationType, parent, code]) => ({ id, code: code || undefined, name, lat, lng, locationType, parentStation: parent < 0 ? undefined : pack.stops[parent][0], ...(parent < 0 ? {} : { parentStationName: pack.stops[parent][1] }), routeIds: [], transportTypes: [] }))
+  const stops: Stop[] = pack.stops.map(([id, name, lat, lng, locationType, parent, code, wheelchair]) => ({ id, code: code || undefined, name, lat, lng, locationType, parentStation: parent < 0 ? undefined : pack.stops[parent][0], ...(parent < 0 ? {} : { parentStationName: pack.stops[parent][1] }), ...(wheelchair === undefined ? {} : { wheelchair: wheelchair === 1 }), routeIds: [], transportTypes: [] }))
   const shapes = pack.shapes.map(([id, routeId, rails, steps]) => {
     const points: LatLng[] = [], bounds = { north: -90, south: 90, east: -180, west: 180 }
     for (let k = 0, lat = 0, lng = 0; k < steps.length; k += 2) {

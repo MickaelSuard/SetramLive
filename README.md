@@ -14,6 +14,16 @@ Application React + TypeScript + Tailwind CSS pour voir où sont les bus et les 
 - L’allure et les temps d’arrêt (`src/constants/pace.json`) sont appris sur du trafic enregistré, par `scripts/pace.mjs`. Là où personne n’est passé, l’allure vient des horaires.
 - Un véhicule muet à l’un des bouts de sa ligne attend son départ : il est noté « en pause au terminus », pas « signal perdu ».
 - **Mes arrêts** : l’étoile sur la fiche d’un arrêt le garde en tête du volet, avec ses trois prochains départs. La liste reste dans le navigateur et retrouve un arrêt par son nom si l’exploitant change ses numéros.
+- **Trafic perturbé** : l’appli compare les véhicules vus, les courses prévues et les retards, ligne par ligne (`src/utils/service.ts`), et le signale à l’accueil, sur la ligne, à l’arrêt et dans l’itinéraire. Un départ sans véhicule, repoussé minute après minute ou dont personne n’a de nouvelles n’est plus donné comme prochain passage. Les annonces du réseau (`service-alert`) s’affichent s’il en publie ; la cause d’un incident n’est pas connue autrement.
+- **Itinéraire** : de la position, d’un arrêt ou d’un point de la carte à un autre, tout de suite ou plus tard. Le calcul se fait dans le navigateur (`src/utils/journeys.ts`), avec les retards et les suppressions du flux, sur les rues, chemins et passerelles d’OpenStreetMap (`public/marche.bin`, environ 0,2 Mo, chargé au premier trajet). Un changement ou une longue marche qui ne fait gagner que deux minutes n’est pas proposé.
+- **Je suis à bord** : on choisit où descendre, l’appli sonne un arrêt avant tant qu’elle reste ouverte à l’écran, et montre les correspondances à l’arrivée.
+- **Fiche de ligne** : arrêts, premiers et derniers départs, même sans véhicule en route ; correspondances sous chaque arrêt.
+- **Ponctualité** : en ce moment, et par ligne sur les jours enregistrés (`src/constants/punctuality.json`).
+- Dernier départ de la nuit et accessibilité en fauteuil à chaque arrêt, courses supprimées signalées dans Mes arrêts.
+- L’adresse de la page désigne la fiche ouverte : arrêt, ligne, véhicule ou trajet se partagent d’un lien. La position du visiteur n’y figure jamais.
+- S’installe sur l’écran d’accueil et s’ouvre sans réseau (`public/sw.js`) avec les horaires prévus et la carte déjà vue. Positions et prévisions ne sont jamais gardées.
+- Mode sombre, selon l’appareil ou au choix. Écran gardé allumé en cabine, en suivi et à bord.
+- Une prévision du flux qui contredit l’arrêt précédent (terminus annoncé une heure avant) est ignorée au profit de l’horaire prévu.
 - **Autour de moi** : arrêts à moins de 1,5 km, distance et prochains départs.
 - Point bleu à la position du visiteur, toujours affiché. L’autorisation est demandée à l’ouverture ; après un refus, elle ne l’est plus tant qu’on n’ouvre pas « Autour de moi ». La position ne quitte pas l’appareil.
 - Le véhicule dont la fiche ou la cabine est ouverte est gardé 20 minutes sans nouvelles : un tram se tait de 6 à 11 minutes pendant sa pause au terminus.
@@ -31,6 +41,8 @@ npm run build
 npm run lint
 npm test
 node scripts/network.mjs public/reseau.bin   # avant chaque mise en ligne : horaires de la première visite
+node scripts/punctuality.mjs public/reseau.bin src/constants/punctuality.json <enregistrement>...   # ponctualité par ligne
+node scripts/walk.mjs sarthe.osm.pbf public/reseau.bin public/marche.bin   # plan piéton, extrait OpenStreetMap ci-dessous
 node scripts/pace.mjs public/reseau.bin src/constants/pace.json <enregistrement>...   # allure habituelle ; un dossier de réponses GTFS-RT brutes par enregistrement
 ```
 
@@ -44,7 +56,8 @@ node scripts/pace.mjs public/reseau.bin src/constants/pace.json <enregistrement>
 La cabine est une scène WebGL à part (`src/cab`), sans la carte dessous. Elle lit `public/rues`, `public/batiments`, `public/relief` et `public/sol`, un fichier par carré d’environ 1,1 km, et `public/matieres.webp`, chargés seulement en cabine. Si leur format ou leur contenu change, augmenter `EDITION` dans `src/workers/edition.ts`.
 
 - **IGN** (Licence Ouverte 2.0) : relief, arbres et haies (LiDAR HD), rues, ponts, eau et bâtiments (BD TOPO), nature et couleur du sol, couleur des toits (photo aérienne), couleur des façades (photos de rue à 360° publiées sur Panoramax).
-- **© OpenStreetMap** (ODbL) : rues piétonnes, places, revêtements, trottoirs, bandes cyclables, éclairage, murs, haies et clôtures, passages piétons, quais, voies et poteaux de tram, abris. `public/rues` en est dérivé et suit la même licence.
+- **© OpenStreetMap** (ODbL) : rues piétonnes, places, revêtements, trottoirs, bandes cyclables, éclairage, murs, haies et clôtures, passages piétons, quais, voies et poteaux de tram, abris. `public/rues` et `public/marche.bin` en sont dérivés et suivent la même licence.
+- **Open-Meteo** (CC BY 4.0, gratuit pour un usage non commercial) : nuages et pluie sur Le Mans, demandés seulement en cabine. La nuit vient de la hauteur du soleil, calculée sur place.
 - **Poly Haven** (CC0) : photographies des matières (goudron, pavés, dalles, herbe, enduit, pierre, brique, ardoise, tuile).
 - **Dessiné, faute de données :** fenêtres, portes, volets et vitrines, largeur des trottoirs, place des lampadaires, rustines et plaques d’égout. Une façade qu’aucune photo ne montre prend la couleur d’une voisine. En terrain dégagé, un poteau de tram est ajouté là où aucun n’est cartographié.
 

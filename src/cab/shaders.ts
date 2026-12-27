@@ -7,11 +7,17 @@ precision highp float;
 precision highp sampler2DShadow;
 const vec3 SUN = ${vec(SUN)};
 uniform vec3 u_eye;
+/** Night, cloud and rain, from 0 to 1. */
+uniform vec3 u_air;
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + 1.), f.x), f.y); }
 float cloud(vec2 p) { return .5 * noise(p) + .27 * noise(p * 2.1 + 7.) + .15 * noise(p * 4.3 + 3.) + .08 * noise(p * 8.7); }
-vec3 haze(vec3 d) { return mix(vec3(.68, .80, .91), vec3(.90, .89, .85), .5 * pow(max(dot(normalize(vec3(d.xy, .001)), normalize(vec3(SUN.xy, 0.))), 0.), 3.)); }
-vec3 sky(vec3 d) { float h = max(d.z, 0.); return mix(haze(d), vec3(.17, .38, .74), 1. - exp(-3.2 * h)); }
+vec3 haze(vec3 d) {
+  vec3 day = mix(vec3(.68, .80, .91), vec3(.90, .89, .85), .5 * pow(max(dot(normalize(vec3(d.xy, .001)), normalize(vec3(SUN.xy, 0.))), 0.), 3.));
+  // At night the town lights the bottom of the sky.
+  return mix(mix(day, vec3(.68, .705, .73), u_air.y), mix(vec3(.058, .064, .092), vec3(.088, .080, .080), u_air.y), u_air.x);
+}
+vec3 sky(vec3 d) { float h = max(d.z, 0.); return mix(haze(d), mix(mix(vec3(.17, .38, .74), vec3(.53, .565, .61), u_air.y), mix(vec3(.010, .016, .040), vec3(.040, .038, .044), u_air.y), u_air.x), 1. - exp(-3.2 * h)); }
 /** Share of a stripe from a to b covered by a pixel of width w around x. */
 float band(float x, float a, float b, float w) { return clamp((min(b, x + w * .5) - max(a, x - w * .5)) / w, 0., 1.); }
 float box(vec2 p, vec2 a, vec2 b, vec2 w) { return band(p.x, a.x, b.x, w.x) * band(p.y, a.y, b.y, w.y); }
@@ -32,10 +38,26 @@ float sunlit(vec3 p, vec3 n) {
   return mix(s * .25, 1., edge);
 }
 vec3 shaded(vec3 c, vec3 n, float sun) {
-  vec3 around = mix(vec3(.34, .33, .32), vec3(.45, .51, .61), n.z * .5 + .5);
-  return c * (around + vec3(.97, .89, .73) * max(dot(n, SUN), 0.) * sun);
+  vec3 around = mix(vec3(.34, .33, .32), vec3(.45, .51, .61), n.z * .5 + .5), straight = vec3(.97, .89, .73) * (1. - .97 * u_air.y);
+  // No sun, no shadows: neither under the clouds nor at night.
+  around *= 1. + .24 * u_air.y;
+  return c * (around * mix(vec3(1.), vec3(.135, .148, .185), u_air.x) + straight * (1. - u_air.x) * max(dot(n, SUN), 0.) * sun);
 }
-vec3 veiled(vec3 c, vec3 ray, float far) { return mix(c, haze(ray), smoothstep(60., 520., far) * .93); }
+/** Where the headlights point, and the nearest street lamps: metres from the eye, then how bright. */
+uniform vec3 u_beam;
+uniform vec4 u_lamps[8];
+/** How many times brighter than the night a place is lit. */
+vec3 lit(vec3 ray, float far) {
+  float ahead = dot(ray, u_beam);
+  vec3 sum = vec3(1., .90, .68) * (smoothstep(.86, .985, ahead) * 9. + smoothstep(.55, .95, ahead) * 2.) / (1. + far * far / 620.), p = ray * far;
+  for (int k = 0; k < 8; k++) { vec3 q = p - u_lamps[k].xyz; sum += vec3(1., .72, .38) * u_lamps[k].w * 8.5 / (1. + dot(q, q) / 34.); }
+  return sum;
+}
+vec3 veiled(vec3 c, vec3 ray, float far) {
+  // Lamps add the same light whatever is left of the day: weighed against it, dusk is not blown out.
+  if (u_air.x > .01) c *= 1. + u_air.x * lit(ray, far) * .15 / mix(1., .15, u_air.x);
+  return mix(c, haze(ray), smoothstep(mix(60., 30., u_air.z), mix(520., 400., u_air.z), far) * .93);
+}
 `
 
 /** Metres by which paint on the ground is brought closer to the eye, for the depth test only: it lies on the land without sinking into it. */
@@ -68,9 +90,13 @@ in vec3 v_ray;
 out vec4 colour;
 void main() {
   vec3 d = normalize(v_ray), c = sky(d);
-  if (d.z > .01) { float m = cloud(d.xy / (d.z + .12) * 1.6 + 4.); c = mix(c, vec3(.97, .97, .96), smoothstep(.56, .82, m) * smoothstep(.01, .22, d.z) * .75); }
-  float s = max(dot(d, SUN), 0.);
-  c += vec3(1., .92, .75) * (.16 * pow(s, 12.) + .5 * pow(s, 900.));
+  if (d.z > .01) { float m = cloud(d.xy / (d.z + .12) * 1.6 + 4.); c = mix(c, vec3(.97, .97, .96), smoothstep(.56, .82, m) * smoothstep(.01, .22, d.z) * .75 * (1. - u_air.y) * (1. - u_air.x)); }
+  float s = max(dot(d, SUN), 0.), clear = (1. - u_air.y) * (1. - u_air.x);
+  c += vec3(1., .92, .75) * (.16 * pow(s, 12.) + .5 * pow(s, 900.)) * clear;
+  if (u_air.x > .5 && d.z > .06) {
+    vec2 q = vec2(atan(d.y, d.x) * 190., d.z * 150.);
+    c += vec3(.75, .8, .9) * smoothstep(.9975, 1., hash(floor(q))) * smoothstep(.34, .08, length(fract(q) - .5)) * (u_air.x - .5) * 2. * (1. - u_air.y) * smoothstep(.06, .3, d.z);
+  }
   colour = vec4(c, 1.);
 }`,
 }
@@ -202,6 +228,10 @@ void main() {
   if (alpha < .01) discard;
   vec3 ray = normalize(v_pos - u_eye);
   float sun = sunlit(v_pos, vec3(0., 0., 1.));
+  // Rain darkens the ground and makes it shine, in patches.
+  float wet = kind > 2.5 && !(kind > 8.5 && kind < 9.5) ? u_air.z * (.65 + .35 * noise(p * .4)) : 0.;
+  c *= 1. - .30 * wet;
+  gloss = max(gloss, wet * (.12 + 1.1 * pow(1. - abs(ray.z), 4.)));
   if (kind > 2.5) c = shaded(c, n, sun);
   c += gloss * .5 * sky(reflect(ray, n)) * (.4 + .6 * sun);
   colour = vec4(veiled(c, ray, distance(v_pos, u_eye)), alpha);
@@ -316,7 +346,7 @@ void main() {
       // The sill casts a line of shadow; the reveal darkens the top of the opening.
       dim *= 1. - .35 * box(p, vec2(low.x - .14, low.y - .30), vec2(up.x + .14, low.y - .13), w) * (door || shop || balcony ? 0. : 1.);
       vec3 r = reflect(ray, n);
-      vec3 seen = mix(vec3(.40, .38, .35), sky(r), smoothstep(.16, .30, r.z + .07 * (noise(r.xy * 9. + seed) - .5)));
+      vec3 seen = mix(vec3(.40, .38, .35) * (1. - .93 * u_air.x), sky(r), smoothstep(.16, .30, r.z + .07 * (noise(r.xy * 9. + seed) - .5)));
       vec3 glass = mix(vec3(.10, .115, .13), vec3(.20, .19, .17), h * h);
       if (!shop && h > .45) glass = mix(glass, vec3(.74, .72, .67), .85 * band(abs(p.x), up.x * (.35 + .4 * h), up.x, w.x));
       if (shop) {
@@ -334,6 +364,8 @@ void main() {
         glass *= 1. - .3 * lines(p.y + .1, .72, .04, w.y) * band(abs(p.x), 0., .4, w.x);
         bars = 0.;
       } else mirror = seen * hole * (1. - bars) * (.18 + .62 * pow(1. - abs(dot(ray, n)), 3.));
+      // Someone is home behind some of the windows, and shops keep their lights on.
+      if (!door && u_air.x > .01) mirror += u_air.x * hole * (1. - bars) * (shop ? .55 * step(hash(column + 53.), .6) : .62 * step(hash(id + 41.), .30)) * mix(vec3(1., .70, .36), vec3(.96, .86, .68), hash(id + 5.)) * (.35 + glass * 1.1);
       glass *= 1. - .5 * band(p.y, up.y - .20, up.y, w.y) - .25 * band(p.x, low.x, low.x + .1, w.x);
       c = mix(c, mix(glass, frame, clamp(bars, 0., 1.)), hole);
       if (!shop && !door && !balcony && era < 4. && hash(vec2(seed, 11.)) < .55) {
@@ -391,12 +423,14 @@ void main() {
     vec3 r = reflect(ray, n);
     c = c * (.50 + .30 * n.z + .34 * max(dot(n, SUN), 0.)) + sky(r) * (.02 + .10 * v_colour.a) * pow(1. - abs(dot(ray, n)), 2.);
     c *= .55 + .45 * smoothstep(-1.4, .2, v_local.z + v_local.y * .5);
+    // Only the screens light the cab at night.
+    c *= mix(vec3(1. - .22 * u_air.y), vec3(.10, .125, .13), u_air.x);
     colour = vec4(c, 1.);
     return;
   }
   float sun = sunlit(v_pos, n);
   c = shaded(c, n, sun);
-  if (v_colour.a > .1) { vec3 r = reflect(ray, n); c = mix(c, mix(vec3(.42, .40, .37), sky(r), smoothstep(.0, .25, r.z)), v_colour.a * (.25 + .6 * pow(1. - abs(dot(ray, n)), 3.))); }
+  if (v_colour.a > .1) { vec3 r = reflect(ray, n); c = mix(c, mix(vec3(.42, .40, .37) * (1. - .93 * u_air.x), sky(r), smoothstep(.0, .25, r.z)), v_colour.a * (.25 + .6 * pow(1. - abs(dot(ray, n)), 3.))); }
   colour = vec4(veiled(c, ray, distance(v_pos, u_eye)), 1.);
 }`,
 }
@@ -481,4 +515,28 @@ void main() {
   fragment: `#version 300 es
 precision mediump float;
 void main() {}`,
+}
+
+/** Rain between the windscreen and the street. The cab, drawn nearer, hides it. */
+export const RAIN_SHADER = {
+  vertex: `#version 300 es
+void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1., -1., 1.); }`,
+  fragment: `#version 300 es
+precision highp float;
+uniform vec3 u_air;
+uniform vec3 u_fall;
+out vec4 colour;
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+void main() {
+  vec2 p = gl_FragCoord.xy / u_fall.y;
+  float drops = 0.;
+  for (int k = 0; k < 3; k++) {
+    float size = 1. + float(k) * .75;
+    vec2 q = vec2((p.x + p.y * .07) * 46. * size, p.y * 3.2 * size + u_fall.x * (4.6 + float(k)) + hash(vec2(floor((p.x + p.y * .07) * 46. * size), float(k))) * 17.);
+    vec2 cell = floor(q), f = fract(q);
+    float here = step(1. - .34 * u_air.z, hash(cell + float(k) * 31.)), thin = 1. - smoothstep(.0, .16, abs(f.x - .5));
+    drops += here * thin * smoothstep(0., .45, f.y) * smoothstep(1., .75, f.y) * (.34 - .07 * float(k));
+  }
+  colour = vec4(mix(vec3(.88, .91, .94), vec3(.46, .47, .50), u_air.x), drops);
+}`,
 }

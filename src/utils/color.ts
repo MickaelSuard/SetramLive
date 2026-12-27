@@ -14,7 +14,7 @@ export function contrast(a: string, b: string) {
   return (high + .05) / (low + .05)
 }
 /** The operator's own text colour, unless it can hardly be read on the line's colour. */
-export const readable = (color: string, published: string) => contrast(color, published) >= 3 ? published : contrast(color, '#14201c') > contrast(color, '#ffffff') ? '#14201c' : '#ffffff'
+export const readable = (color: string, published: string) => [published, '#14201c', '#ffffff', '#000000'].find((ink) => contrast(color, ink) >= 4.5) ?? '#000000'
 
 /** Dark or white text, whichever reads better on the colour. */
 export function inkOn(color: string) {

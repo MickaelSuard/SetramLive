@@ -68,3 +68,12 @@ export function servicePicture({ next, destination, line, late, time }: Dash) {
   }
   return canvas
 }
+
+/** A soft round light. `tint`: its red, green and blue. */
+export function glowPicture(tint: string) {
+  const { canvas, ink } = board(64, 64), light = ink.createRadialGradient(32, 32, 0, 32, 32, 32)
+  for (const [at, strength] of [[0, 1], [.12, .8], [.3, .26], [.6, .07], [1, 0]]) light.addColorStop(at, `rgba(${tint},${strength})`)
+  ink.fillStyle = light
+  ink.fillRect(0, 0, 64, 64)
+  return canvas
+}

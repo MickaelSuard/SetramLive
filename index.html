@@ -4,8 +4,11 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="Bus et trams" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#145a49" />
+    <script>try { const t = JSON.parse(localStorage.getItem("setram-live:theme")); document.documentElement.dataset.theme = t === "dark" || t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light" } catch {}</script>
     <title>%APP_NAME% sur une carte</title>
     <meta name="description" content="Où sont les bus et les trams du Mans, où ils vont et quand ils passent. Site indépendant." />
     <meta property="og:type" content="website" />
@@ -19,7 +22,8 @@
     <meta name="twitter:card" content="summary_large_image" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="wait" hidden style="display:grid;place-content:center;justify-items:center;gap:14px;height:100dvh;padding:24px;font:600 16px system-ui,sans-serif;text-align:center"><p>Le site n’a pas pu s’ouvrir. Vérifie ta connexion.</p><button type="button" onclick="location.reload()" style="min-height:46px;padding:0 22px;border:0;border-radius:23px;background:#145a49;color:#fff;font:inherit">Recharger</button></div></div>
+    <script>setTimeout(() => { const wait = document.getElementById("wait"); if (wait) wait.hidden = false }, 12000)</script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

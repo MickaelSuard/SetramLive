@@ -1,7 +1,7 @@
 import { canvas, divIcon, latLngBounds } from 'leaflet'
 import type { LatLngBounds, Map as LeafletMap } from 'leaflet'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Circle, MapContainer, Marker, TileLayer, useMap, useMapEvents } from 'react-leaflet'
+import { Circle, MapContainer, Marker, Polyline, TileLayer, useMap, useMapEvents } from 'react-leaflet'
 import { DEFAULT_CENTER } from '../constants/endpoints'
 import type { LatLng, StaticNetwork, Vehicle } from '../types/transit'
 import { BusMarker } from './BusMarker'
@@ -13,6 +13,7 @@ import type { FleetPlayback } from '../utils/fleetPlayback'
 import { isInTown, WALK_M } from '../utils/nearby'
 import type { Place } from '../utils/nearby'
 import { coveredHeight, whenPanelRests } from '../utils/panelCover'
+import type { Trace } from '../utils/trip'
 import { MapControls } from './MapControls'
 import { RouteLayer } from './RouteLayer'
 import { StopMarker } from './StopMarker'
@@ -38,6 +39,11 @@ export type TransitMapProps = {
   me?: Place
   centred: boolean
   onNear: () => void
+  dark: boolean
+  /** A journey, drawn alone. */
+  trace?: Trace
+  /** Takes the next touch that is not a stop. */
+  onPick?: (place: LatLng) => void
 }
 
 type Viewport = {
@@ -63,7 +69,7 @@ export function TransitMap({
   networkError,
   onSelectVehicle,
   onSelectStop,
-  onClear, following, onPauseFollow, me, centred, onNear,
+  onClear, following, onPauseFollow, me, centred, onNear, trace, onPick, dark,
 }: TransitMapProps) {
   const renderer = useMemo(() => canvas({ padding: 0.5, tolerance: 8 }), [])
   const selectedVehicle = useMemo(
@@ -79,14 +85,14 @@ export function TransitMap({
   }, [selectedVehicle, vehicles])
   const animatedVehicles = useAnimatedVehicles(playback, displayedVehicles, false, true, network)
   const displayedShapes = useMemo(() => {
-    if (!network || !showRoutes) {
+    if (!network || !showRoutes || trace) {
       return []
     }
 
     return selectedRouteId
       ? network.shapes.filter((shape) => shape.routeId === selectedRouteId)
       : network.shapes
-  }, [network, selectedRouteId, showRoutes])
+  }, [network, selectedRouteId, showRoutes, trace])
   return (
     <section className="transit-map">
         <MapContainer
@@ -120,7 +126,7 @@ export function TransitMap({
             network={network}
             vehicles={vehicles}
             selectedVehicle={animatedVehicles.find(vehicle => vehicle.id === selectedVehicleId)}
-            selectedVehicleId={selectedVehicleId}
+            selectedVehicleId={selectedVehicleId} selectedStopId={selectedStopId} framed={Boolean(trace)}
             following={following} onPauseFollow={onPauseFollow}
             selectedRouteId={selectedRouteId}
           />
@@ -132,9 +138,10 @@ export function TransitMap({
             selectedRouteId={selectedRouteId}
           />
 
-          {network && showStops ? (
+          {network && (showStops || trace) ? (
             <StopsLayer
               network={network}
+              only={onPick ? undefined : trace?.stopIds}
               selectedStopId={selectedStopId}
               selectedRouteId={selectedRouteId}
               onSelect={onSelectStop}
@@ -147,11 +154,14 @@ export function TransitMap({
               vehicle={vehicle}
               selected={vehicle.id === selectedVehicleId}
               onSelect={onSelectVehicle}
+              onPick={onPick}
             />
           ))}
 
           <LeafletMapControls points={vehicles.length ? vehicles : network?.stationStops ?? []} onRecenter={onClear} onNear={onNear} />
           {me && <MyPlaceLayer me={me} centred={centred} />}
+          {trace && <TraceLayer trace={trace} dark={dark} />}
+          {onPick && <PickLayer onPick={onPick} />}
         </MapContainer>
 
         <div className="map-status" role="status" data-brief={!loading && !networkError}>{loading ? 'Chargement du réseau…' : networkError ?? 'Carte simplifiée : la 3D n’est pas disponible ici'}</div>
@@ -161,11 +171,13 @@ export function TransitMap({
 
 function StopsLayer({
   network,
+  only,
   selectedStopId,
   selectedRouteId,
   onSelect,
 }: {
   network: StaticNetwork
+  only?: string[]
   selectedStopId: string | null
   selectedRouteId: string | null
   onSelect: (stopId: string) => void
@@ -188,12 +200,13 @@ function StopsLayer({
   })
 
   const visibleStops = useMemo(() => {
+    if (only) return only.flatMap((id) => network.stopsById[id] ?? [])
     const paddedBounds = viewport.bounds.pad(0.18)
     // Leaflet's zoom levels are one above MapLibre's for the same scale.
     const stops = stopsAtZoom(network, viewport.zoom - 1, selectedRouteId, (stop) => paddedBounds.contains([stop.lat, stop.lng]))
     const selected = selectedStopId ? network.stopsById[selectedStopId] : undefined
     return selected && !stops.includes(selected) ? [...stops, selected] : stops
-  }, [network, viewport, selectedRouteId, selectedStopId])
+  }, [network, only, viewport, selectedRouteId, selectedStopId])
 
   return visibleStops.map((stop) => (
     <StopMarker
@@ -210,13 +223,16 @@ function MapViewportController({
   network,
   vehicles,
   selectedVehicle,
-  selectedVehicleId,
+  selectedVehicleId, selectedStopId, framed,
   selectedRouteId, following, onPauseFollow,
 }: {
   network?: StaticNetwork
   vehicles: Vehicle[]
   selectedVehicle?: Vehicle
   selectedVehicleId: string | null
+  selectedStopId: string | null
+  /** A journey already frames the map. */
+  framed: boolean
   selectedRouteId: string | null
   following: boolean
   onPauseFollow: () => void
@@ -233,9 +249,19 @@ function MapViewportController({
       return
     }
 
-    fitMapToPoints(map, vehicles, 14, false)
+    if (!selectedStopId && !framed) fitMapToPoints(map, vehicles, 14, false)
     initialFitDone.current = true
-  }, [map, vehicles])
+  }, [map, vehicles, selectedStopId, framed])
+
+  // By place, not by object: a newer timetable must not move the map again.
+  const { lat, lng } = (selectedStopId ? network?.stopsById[selectedStopId] : undefined) ?? {}
+  useEffect(() => {
+    if (!selectedStopId || lat === undefined || lng === undefined) return
+    return whenPanelRests(map.getContainer(), () => {
+      const zoom = Math.max(16, map.getZoom()), { x, y } = map.project([lat, lng], zoom)
+      map.setView(map.unproject([x, y + coveredHeight(map.getContainer()) / 2], zoom), zoom)
+    })
+  }, [map, selectedStopId, lat, lng])
 
   useEffect(() => {
     if (!following || !selectedVehicleId) return
@@ -250,11 +276,12 @@ function MapViewportController({
       if (!target || target.id !== selectedVehicleId) return
       if (!focused) {
         focused = true
-        map.setView([target.lat, target.lng], Math.max(15, map.getZoom()), { animate: false })
+        const zoom = Math.max(15, map.getZoom())
+        map.setView(map.unproject(map.project([target.lat, target.lng], zoom).add([0, coveredHeight(map.getContainer()) / 2]), zoom), zoom, { animate: false })
         return
       }
       const current = map.project(map.getCenter())
-      const delta = map.project([target.lat, target.lng]).subtract(current)
+      const delta = map.project([target.lat, target.lng]).add([0, coveredHeight(map.getContainer()) / 2]).subtract(current)
       // Leaflet rounds panning to whole pixels.
       const fraction = followFraction(Math.hypot(delta.x, delta.y), elapsed, 1)
       if (fraction) map.panTo(map.unproject(current.add(delta.multiplyBy(fraction))), { animate: false })
@@ -264,7 +291,8 @@ function MapViewportController({
   }, [map, selectedVehicleId, following])
 
   useEffect(() => {
-    if (selectedRouteId === previousRouteId.current) {
+    // Opened from a link, the line is known only once the timetable has arrived.
+    if (selectedRouteId === previousRouteId.current || selectedRouteId && !network) {
       return
     }
 
@@ -277,7 +305,9 @@ function MapViewportController({
     const routePoints = network?.shapes
       .filter((shape) => shape.routeId === selectedRouteId)
       .flatMap((shape) => shape.points)
-    fitMapToPoints(map, vehicles.length ? vehicles : routePoints ?? [], 15)
+    // The line itself: its vehicles may all be at one end.
+    const points = routePoints?.length ? routePoints : vehicles
+    if (points.length) whenPanelRests(map.getContainer(), () => map.fitBounds(latLngBounds(points.map(({ lat, lng }) => [lat, lng])), { paddingTopLeft: [40, 70], paddingBottomRight: [56, coveredHeight(map.getContainer()) + 24], maxZoom: 15 }))
   }, [map, network, selectedRouteId, selectedVehicleId, vehicles])
 
   return null
@@ -312,6 +342,21 @@ function MapResizeController() {
     }
   }, [map])
 
+  return null
+}
+
+function TraceLayer({ trace, dark }: { trace: Trace; dark: boolean }) {
+  const map = useMap(), latest = useRef(trace)
+  useEffect(() => { latest.current = trace }, [trace])
+  useEffect(() => whenPanelRests(map.getContainer(), () => {
+    const points = latest.current.lines.flatMap((line) => line.points)
+    if (points.length) map.fitBounds(latLngBounds(points.map(({ lat, lng }) => [lat, lng])), { paddingTopLeft: [40, 70], paddingBottomRight: [56, coveredHeight(map.getContainer()) + 36], maxZoom: 16 })
+  }), [map, trace.key])
+  return trace.lines.map(({ points, color, walk }, i) => <Polyline key={`${trace.key}:${i}`} positions={points.map(({ lat, lng }) => [lat, lng])} interactive={false} pathOptions={{ color: walk && dark ? '#e4ede7' : color, weight: walk ? 5 : 7, opacity: 1, lineCap: 'round', lineJoin: 'round', dashArray: walk ? '1 9' : undefined }} />)
+}
+
+function PickLayer({ onPick }: { onPick: (place: LatLng) => void }) {
+  useMapEvents({ click: ({ latlng: { lat, lng } }) => onPick({ lat, lng }) })
   return null
 }
 

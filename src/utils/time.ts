@@ -34,7 +34,7 @@ export function formatAge(timestamp?: number) {
 
 export function formatSpeed(speed?: number) {
   if (!Number.isFinite(speed)) {
-    return 'n/a'
+    return undefined
   }
 
   return `${Math.round(speed ?? 0)} km/h`

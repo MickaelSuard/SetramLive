@@ -38,7 +38,8 @@ export function useStaticNetwork() {
       console.warn('Chargement GTFS impossible', reason)
       // The network kept from the last visit stays usable while trying again.
       setState((current) => current.data ? current : { status: 'error', error: 'Lignes et arrêts indisponibles, nouvel essai automatique.' })
-      retry = window.setTimeout(start, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)])
+      // Without a network, wait for it to come back instead.
+      if (navigator.onLine) retry = window.setTimeout(start, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)])
     }
 
     function start() {
