@@ -13,7 +13,7 @@ export function RaceEntry({ onOpen }: { onOpen: () => void }) {
   return (
     <button type="button" className="row entry race-entry" onClick={onOpen}>
       <Flag size={20} aria-hidden="true" />
-      <span className="row-main"><strong>Grand Prix du Mans</strong><small>Les plus rapides en ce moment</small></span>
+      <span className="row-main"><strong>Grand Prix du Mans</strong><small>Pour s’amuser : les plus rapides</small></span>
       <ChevronRight size={20} aria-hidden="true" />
     </button>
   )

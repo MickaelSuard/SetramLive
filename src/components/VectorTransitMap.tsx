@@ -31,6 +31,7 @@ const MAX_PITCH = 65
 /** Losses of the drawing context forgiven within this time, before turning to the plain map. */
 const MAX_LOSSES = 3
 const STEADY_MS = 60_000
+const CREDITS_MS = 6_000
 const TILT = 53
 const PAUSE_DRAG_PX = 28
 const BUILDINGS = 'building-3d'
@@ -138,7 +139,7 @@ export function VectorTransitMap(props: VectorProps) {
     map.keyboard.disableRotation()
     map.getCanvas().setAttribute('aria-label', 'Carte des bus et tramways du Mans')
     const timeout = window.setTimeout(onUnavailable, 18000)
-    let again = 0, left = false
+    let again = 0, credits = 0, left = false
     const restart = () => setRound((count) => count + 1)
     map.on('webglcontextlost', () => {
       if (left) return
@@ -166,6 +167,8 @@ export function VectorTransitMap(props: VectorProps) {
       window.clearTimeout(timeout)
       addLayers(map, actions.current.dark)
       setReady(true)
+      // Read by then; the button brings them back.
+      credits = window.setTimeout(() => map.getContainer().querySelector('.maplibregl-ctrl-attrib.maplibregl-compact')?.classList.remove('maplibregl-compact-show'), CREDITS_MS)
     }
     map.on('idle', onBasemapReady)
 
@@ -234,6 +237,7 @@ export function VectorTransitMap(props: VectorProps) {
       left = true
       window.clearTimeout(timeout)
       window.clearTimeout(again)
+      window.clearTimeout(credits)
       document.removeEventListener('visibilitychange', restart)
       observer.disconnect()
       pointerEvents.abort()

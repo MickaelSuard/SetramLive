@@ -110,6 +110,7 @@ const calls = ['a', 'b', 'c', 'd'].map((stopId, sequence) => ({ stopId, stationI
 test('à bord : le signal vient un arrêt avant, puis l’arrivée', () => {
   const seen = (from, extra = {}) => rideState(ride, { id: '1', tripId: 't', upcomingStops: calls.slice(from), ...extra }, 100, 200)
   assert.deepEqual([seen(0), seen(2), seen(3)], [{ step: 'riding', left: 3 }, { step: 'next', left: 1 }, { step: 'arrived' }])
+  assert.deepEqual(rideState({ ...ride, hops: 1 }, { id: '1', tripId: 't', upcomingStops: calls }, 100, 200), { step: 'riding', left: 1 }, 'réglé depuis un trajet : les arrêts avant la montée ne comptent pas')
   assert.deepEqual(rideState({ ...ride, near: true }, { id: '1', tripId: 'autre' }, 100, 200), { step: 'arrived' }, 'terminus : il repart aussitôt')
   assert.deepEqual(seen(0, { tripId: 'autre' }), { step: 'changed' }, 'renvoyé ailleurs en route : ce n’est pas une arrivée')
   assert.deepEqual(rideState(ride, { id: '1', tripId: 'autre' }, 150, 200), { step: 'arrived' })

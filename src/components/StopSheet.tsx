@@ -1,5 +1,5 @@
 import { Star, X } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { StaticNetwork, Stop, Vehicle } from '../types/transit'
 import type { LiveTrip } from '../utils/livePassages'
 import { minutesLate, punctuality } from '../utils/punctuality'
@@ -38,18 +38,20 @@ function access(stop: Stop, network?: StaticNetwork) {
 }
 
 export function StopHead({ stop, network, kept, onKeep, onClose }: { stop: Stop; network?: StaticNetwork; kept: boolean; onKeep: () => void; onClose: () => void }) {
-  const wheelchair = useMemo(() => access(stop, network), [stop, network])
+  const wheelchair = useMemo(() => access(stop, network), [stop, network]), [said, setSaid] = useState<string>()
+  useEffect(() => { if (!said) return; const timer = window.setTimeout(() => setSaid(undefined), 3_000); return () => window.clearTimeout(timer) }, [said])
   return (
     <div className="sheet-head">
       <div className="sheet-title"><h2>{stop.parentStationName ?? stop.name}</h2><p>{KINDS[getStopTransportKind(stop)]}{wheelchair && `, ${wheelchair}`}</p></div>
-      <button type="button" className="icon-button keep" aria-pressed={kept} aria-label="Garder dans mes arrêts" title={kept ? 'Retirer de mes arrêts' : 'Garder dans mes arrêts'} onClick={onKeep}><Star size={22} aria-hidden="true" /></button>
+      <button type="button" className="icon-button keep" aria-pressed={kept} aria-label="Garder dans mes arrêts" title={kept ? 'Retirer de mes arrêts' : 'Garder dans mes arrêts'} onClick={() => { onKeep(); setSaid(kept ? 'Retiré de Mes arrêts' : 'Ajouté à Mes arrêts') }}><Star size={22} aria-hidden="true" /></button>
+      <span className="share-said keep-said" role="status">{said}</span>
       <ShareButton selection={{ kind: 'stop', id: stop.id }} title={`Arrêt ${stop.parentStationName ?? stop.name}`} />
       <button type="button" className="icon-button" aria-label="Fermer la fiche arrêt" onClick={onClose}><X size={20} aria-hidden="true" /></button>
     </div>
   )
 }
 
-type StopSheetProps = Troubles & { stop: Stop; network: StaticNetwork; vehicles: Vehicle[]; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectVehicle: (vehicleId: string) => void; onSelectStop: (stopId: string) => void; onGo: () => void }
+type StopSheetProps = Troubles & { stop: Stop; network: StaticNetwork; vehicles: Vehicle[]; live: ReadonlyMap<string, LiveTrip>; now: number; onSelectVehicle: (vehicleId: string) => void; onSelectStop: (stopId: string) => void; onSelectLine: (routeId: string) => void; onGo: () => void }
 
 export function StopSheet(props: StopSheetProps) {
   const { stop, network, now, onSelectStop, onGo } = props, minute = Math.floor(now / 60) * 60
@@ -70,14 +72,14 @@ export function StopSheet(props: StopSheetProps) {
   )
 }
 
-function Departures({ stop, network, vehicles, live, now, troubles, onSelectVehicle }: StopSheetProps) {
+function Departures({ stop, network, vehicles, live, now, troubles, onSelectVehicle, onSelectLine }: StopSheetProps) {
   const groups = useMemo(() => nextPassages(network, stop.id, now, live), [network, stop.id, now, live])
   const vehicleOf = (passage: Passage) => vehicles.find((vehicle) => vehicle.tripId === passage.tripId && !vehicle.signalLost)
 
   if (!groups.length) return <p className="empty">{stop.routeIds.length ? 'Aucun départ prévu dans les horaires publiés.' : 'Aucune ligne ne dessert cet arrêt en ce moment.'}</p>
   return (
     <section aria-label="Prochains passages">
-      <TroubleBrief network={network} routeIds={[...new Set(groups.map(({ routeId }) => routeId))]} troubles={troubles} />
+      <TroubleBrief network={network} routeIds={[...new Set(groups.map(({ routeId }) => routeId))]} troubles={troubles} onSelectLine={onSelectLine} />
       <h3 className="section-title">Prochains passages <Legend /></h3>
       <ul className="rows">
         {groups.map(({ key, routeId, headsign, passages, last, silent }) => {

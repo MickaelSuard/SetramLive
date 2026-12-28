@@ -5,15 +5,17 @@ import { Header } from './components/Header'
 import { LinePicker } from './components/LinePicker'
 import { Legend } from './components/Legend'
 import { LineEntry, LineHead, LineSheet } from './components/LineSheet'
-import { NearEntry, NearHead, NearSheet } from './components/NearSheet'
+import { MyHead, MySheet } from './components/MySheet'
+import { NearHead, NearSheet } from './components/NearSheet'
 import { Panel } from './components/Panel'
 import { PunctualEntry, PunctualHead, PunctualSheet } from './components/PunctualSheet'
+import { QuickBar } from './components/QuickBar'
 import { RaceEntry, RaceHead, RaceSheet } from './components/RaceSheet'
 import { RideBar } from './components/RideBar'
 import { StopCards } from './components/StopCards'
 import { StopHead, StopSheet, UnknownHead } from './components/StopSheet'
-import { TripEntry, TripHead, TripSheet } from './components/TripSheet'
-import { AlertNotes, TroubleList, TroubleNote } from './components/Trouble'
+import { TripHead, TripSheet } from './components/TripSheet'
+import { AlertNotes, AllClear, TroubleList, TroubleNote } from './components/Trouble'
 import type { TripChoice } from './components/TripSheet'
 import { VehicleHead, VehicleSheet } from './components/VehicleSheet'
 import { VehicleList } from './components/VehicleList'
@@ -72,7 +74,7 @@ function App() {
   const now = useNow(), [openedAt] = useState(now)
   // Departures are told in minutes: no need to look them all up every few seconds.
   const quarter = Math.floor(now / 15) * 15
-  const { live, troubles, held, alerts } = useService(network, told, realtimeState.vehicles, quarter)
+  const { live, troubles, held, alerts, settled } = useService(network, told, realtimeState.vehicles, quarter)
   const [savedRoute, setSelectedRouteId] = useStoredPreference('line', null, isRoute)
   // The sheet of a line shows that line alone on the map.
   const lineId = opened.findLast(({ kind }) => kind === 'line')?.id ?? null, lineRoute = lineId ? network?.routesById[lineId] : undefined
@@ -92,7 +94,7 @@ function App() {
   // Sheets and list speak of the vehicles as the map shows them.
   const selectedVehicle = selectedVehicleId ? shown.find(({ id }) => id === selectedVehicleId) : undefined
   const cab = Boolean(selectedVehicle && drivenId === selectedVehicleId && !useFallbackMap)
-  const racing = selection?.kind === 'race', near = selection?.kind === 'near', onLine = selection?.kind === 'line', tripId = selection?.kind === 'trip' ? selection.id : null
+  const racing = selection?.kind === 'race', near = selection?.kind === 'near', mine = selection?.kind === 'mine', onLine = selection?.kind === 'line', tripId = selection?.kind === 'trip' ? selection.id : null
   // The journey being looked at, as the map draws it.
   const [tripChoice, setTripChoice] = useState<TripChoice>({}), [trace, setTrace] = useState<Trace>(), picks = picking !== null && tripId !== null, [menu, setMenu] = useState(false)
   const online = useOnline(), { theme, setTheme, dark } = useTheme(), [mapDark, setMapDark] = useState(dark), punctual = selection?.kind === 'punctual'
@@ -104,7 +106,7 @@ function App() {
   const rideNow = ride && !(realtimeState.status === 'loading' || realtimeState.vehicles.length > 0 && !shown.length) ? rideState(ride, riding, now, rideTime) : undefined
   useRide(ride, setRide, rideNow, now, rideTime)
   const endRide = useCallback(() => setRide(null), [setRide])
-  const startRide = (vehicle: { id: string; tripId?: string }, { stopId, stationId, sequence, name }: TripStop) => { if (!vehicle.tripId) return; allowRing(); setRide({ vehicleId: vehicle.id, tripId: vehicle.tripId, stop: { stopId, stationId, sequence, name }, since: Date.now() / 1000 }) }
+  const startRide = (vehicle: { id: string; tripId?: string }, { stopId, stationId, sequence, name }: TripStop, hops?: number) => { if (!vehicle.tripId) return; allowRing(); setRide({ vehicleId: vehicle.id, tripId: vehicle.tripId, stop: { stopId, stationId, sequence, name }, hops, since: Date.now() / 1000 }) }
   useAwake(cab || Boolean(selectedVehicle && following) || Boolean(ride))
   const place = useMyPlace(opened.some(({ kind, id }) => kind === 'near' || kind === 'trip' && id.includes('moi')))
   const late = vehicleDelay(network, selectedVehicle, live, now)
@@ -120,7 +122,7 @@ function App() {
   const selectVehicle = useCallback((id: string) => { if (!picks) open({ kind: 'vehicle', id }, Boolean(trace)) }, [open, picks, trace])
   const selectStop = useCallback((id: string) => { if (picks) pickEnd({ kind: 'stop', id }); else open({ kind: 'stop', id }, Boolean(trace)) }, [open, picks, pickEnd, trace])
   const pickPlace = useCallback(({ lat, lng }: { lat: number; lng: number }) => pickEnd({ kind: 'place', lat, lng }), [pickEnd])
-  const openNear = useCallback(() => open({ kind: 'near', id: 'me' }), [open])
+  const openNear = useCallback(() => open({ kind: 'near', id: 'me' }), [open]), openLine = (id: string) => open({ kind: 'line', id }, true)
   const pauseFollow = useCallback(() => setFollowing(false), [setFollowing])
 
   const latest = realtimeState.vehicles.reduce((last, vehicle) => vehicle.signalLost ? last : Math.max(last, vehicle.timestamp ?? 0), 0)
@@ -153,7 +155,8 @@ function App() {
       : racing ? <RaceHead onClose={close} />
       : punctual ? <PunctualHead onClose={close} />
       : near ? <NearHead place={place} onClose={close} />
-      : <LinePicker network={network} troubles={troubles} vehicles={realtimeState.vehicles} selected={selectedRouteId} onSelect={pickLine} />
+      : mine ? <MyHead onClose={close} />
+      : <><QuickBar onTrip={() => { setTripChoice({}); open({ kind: 'trip', id: writeTrip({ from: { kind: 'me' } }) }) }} onNear={openNear} onMine={() => open({ kind: 'mine', id: 'all' })} /><LinePicker network={network} troubles={troubles} vehicles={realtimeState.vehicles} selected={selectedRouteId} onSelect={pickLine} /></>
 
   return (
     <div className="setram-app" data-cab={cab}>
@@ -174,24 +177,24 @@ function App() {
         floating={selectedVehicle && !following && !cab && (
           <button type="button" className="follow" onClick={() => setFollowing(true)}><LocateFixed size={17} aria-hidden="true" /> Reprendre le suivi</button>
         )}>
-        {selectedStop && network ? <StopSheet stop={selectedStop} network={network} troubles={troubles} alerts={alerts} vehicles={shown} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} onSelectStop={(id) => open({ kind: 'stop', id }, true)}
+        {selectedStop && network ? <StopSheet stop={selectedStop} network={network} troubles={troubles} alerts={alerts} vehicles={shown} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} onSelectStop={(id) => open({ kind: 'stop', id }, true)} onSelectLine={openLine}
             onGo={() => { setTripChoice({}); open({ kind: 'trip', id: writeTrip({ from: { kind: 'me' }, to: { kind: 'stop', id: selectedStop.id } }) }, true) }} />
-          : selectedVehicleId ? <VehicleSheet key={selectedVehicleId} ride={ride?.vehicleId === selectedVehicleId ? ride : null} arrival={rideTime} onRide={(stop) => { if (selectedVehicle) startRide(selectedVehicle, stop) }} vehicle={selectedVehicle} searching={seeking} network={network} troubles={troubles} alerts={alerts} held={selectedVehicle?.tripId ? held.get(selectedVehicle.tripId) : undefined} live={live} now={now} onSelectStop={(id) => open({ kind: 'stop', id }, true)}
+          : selectedVehicleId ? <VehicleSheet key={selectedVehicleId} ride={ride?.vehicleId === selectedVehicleId ? ride : null} arrival={rideTime} onRide={(stop) => { if (selectedVehicle) startRide(selectedVehicle, stop) }} vehicle={selectedVehicle} searching={seeking} network={network} troubles={troubles} alerts={alerts} held={selectedVehicle?.tripId ? held.get(selectedVehicle.tripId) : undefined} live={live} now={now} onSelectStop={(id) => open({ kind: 'stop', id }, true)} onSelectLine={openLine}
             onCab={useFallbackMap || cab ? undefined : () => drive(selectedVehicleId)} />
             : selectedStopId ? <p className="empty">{network ? 'Cet arrêt n’existe plus dans les horaires publiés.' : 'Chargement des arrêts…'}</p>
             : onLine ? network && lineRoute ? <><AlertNotes alerts={alerts} routeIds={[lineRoute.id]} stopIds={lineStops} /><TroubleNote route={lineRoute} troubles={troubles} alerts={alerts} /><LineSheet key={lineRoute.id} route={lineRoute} network={network} now={quarter} running={listed.length} onSelectStop={(id) => open({ kind: 'stop', id }, true)} onShowVehicles={() => pickLine(lineRoute.id)} /></>
               : <p className="empty">{network ? 'Cette ligne n’existe plus dans les horaires publiés.' : 'Chargement des horaires…'}</p>
-            : tripId !== null ? network ? <TripSheet id={tripId} network={network} troubles={troubles} alerts={alerts} place={place} live={live} now={quarter} vehicles={shown} myStops={myStops} choice={tripChoice} onChoice={setTripChoice} onChange={turn} onPick={pick} onTrace={setTrace} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
+            : tripId !== null ? network ? <TripSheet id={tripId} network={network} troubles={troubles} alerts={alerts} place={place} live={live} now={quarter} vehicles={shown} myStops={myStops} choice={tripChoice} onChoice={setTripChoice} onChange={turn} onPick={pick} onTrace={setTrace} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} onSelectLine={openLine} ride={ride} onRide={startRide} />
               : <p className="empty">Chargement des horaires…</p>
-            : punctual ? <PunctualSheet network={network} vehicles={shown} live={live} now={quarter} onSelectLine={(id) => open({ kind: 'line', id }, true)} />
+            : punctual ? <PunctualSheet network={network} vehicles={shown} live={live} now={quarter} onSelectLine={openLine} />
             : racing ? <RaceSheet network={network} vehicles={shown} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
+            : mine ? <MySheet stops={myStops} network={network} troubles={troubles} live={live} now={quarter} onSelectStop={(id) => open({ kind: 'stop', id }, true)} onNear={openNear} />
             : near ? <NearSheet place={place} network={network} troubles={troubles} live={live} now={quarter} onSelectStop={(id) => open({ kind: 'stop', id }, true)} />
             : <>
               {!selectedRouteId && network && <TroubleList network={network} troubles={troubles} alerts={alerts} onSelect={(id) => open({ kind: 'line', id })} />}
+              {!selectedRouteId && isLive && settled && shown.length > 0 && !troubles.size && !alerts.length && <AllClear />}
               {selectedRouteId && <AlertNotes alerts={alerts} routeIds={[selectedRouteId]} />}
               {selectedRouteId && network?.routesById[selectedRouteId] && <TroubleNote route={network.routesById[selectedRouteId]} troubles={troubles} alerts={alerts} />}
-              {!selectedRouteId && <TripEntry onOpen={() => { setTripChoice({}); open({ kind: 'trip', id: writeTrip({ from: { kind: 'me' } }) }) }} />}
-              {!selectedRouteId && <NearEntry onOpen={openNear} />}
               {selectedRouteId && network?.routesById[selectedRouteId] && <LineEntry route={network.routesById[selectedRouteId]} onOpen={() => open({ kind: 'line', id: selectedRouteId })} />}
               {!selectedRouteId && network && myStops.length > 0 && (
                 <section className="my-stops" aria-label="Mes arrêts">

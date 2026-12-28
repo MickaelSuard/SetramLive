@@ -1,4 +1,4 @@
-import { ChevronRight, MapPin, X } from 'lucide-react'
+import { X } from 'lucide-react'
 import { useMemo } from 'react'
 import type { MyPlace } from '../hooks/useMyPlace'
 import type { StaticNetwork } from '../types/transit'
@@ -7,16 +7,6 @@ import type { Trouble } from '../utils/service'
 import { formatDistance, stopsAround, WALK_M } from '../utils/nearby'
 import { StopCards } from './StopCards'
 import { Legend } from './Legend'
-
-export function NearEntry({ onOpen }: { onOpen: () => void }) {
-  return (
-    <button type="button" className="row entry" onClick={onOpen}>
-      <MapPin size={20} aria-hidden="true" />
-      <span className="row-main"><strong>Autour de moi</strong><small>Les arrêts proches et leurs départs</small></span>
-      <ChevronRight size={20} aria-hidden="true" />
-    </button>
-  )
-}
 
 export function NearHead({ place, onClose }: { place: MyPlace; onClose: () => void }) {
   const rough = place.position && place.position.accuracy > 150

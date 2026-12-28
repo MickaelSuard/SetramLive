@@ -1,14 +1,15 @@
-import { ArrowUpDown, ChevronRight, Footprints, Route as RouteIcon, X } from 'lucide-react'
+import { ArrowUpDown, BellRing, ChevronRight, Footprints, Route as RouteIcon, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { MyPlace } from '../hooks/useMyPlace'
 import { useStreets } from '../hooks/useStreets'
-import type { StaticNetwork, Stop, Vehicle } from '../types/transit'
+import type { StaticNetwork, Stop, TripStop, Vehicle } from '../types/transit'
 import { Planner, refresh } from '../utils/journeys'
 import type { Journey, RideLeg, Spot } from '../utils/journeys'
 import type { LiveTrip } from '../utils/livePassages'
 import { formatDistance, isInTown } from '../utils/nearby'
 import type { Place } from '../utils/nearby'
 import { punctuality } from '../utils/punctuality'
+import type { Ride } from '../utils/ride'
 import { formatDay, formatTime, formatWait } from '../utils/time'
 import { readTrip, traceOf, writeTrip } from '../utils/trip'
 import type { Side } from '../utils/sheets'
@@ -25,7 +26,10 @@ export type TripChoice = { leave?: number; /** The journey asked for, the one sh
 const minutes = (time: number) => Math.max(1, Math.round(time / 60))
 const lasting = (time: number) => { const all = minutes(time); return all < 60 ? `${all} min` : `${Math.floor(all / 60)} h ${String(all % 60).padStart(2, '0')}` }
 
-export function TripEntry({ onOpen, label = 'Itinéraire', detail = 'Le meilleur trajet, marche comprise' }: { onOpen: () => void; label?: string; detail?: string }) {
+/** Between two times as they are shown, or the sum would look wrong. */
+const between = (from: number, to: number) => lasting((Math.floor(to / 60) - Math.floor(from / 60)) * 60)
+
+export function TripEntry({ onOpen, label, detail }: { onOpen: () => void; label: string; detail: string }) {
   return (
     <button type="button" className="row entry" onClick={onOpen}>
       <RouteIcon size={20} aria-hidden="true" />
@@ -47,8 +51,10 @@ export function TripHead({ id, onClose }: { id: string; onClose: () => void }) {
 
 type TripSheetProps = Troubles & {
   id: string; network: StaticNetwork; place: MyPlace; live: ReadonlyMap<string, LiveTrip>; now: number; vehicles: Vehicle[]; myStops: ReadonlyArray<{ stop: Stop }>; choice: TripChoice
-  onChoice: (choice: TripChoice) => void; onChange: (id: string) => void; onPick: (side: Side) => void; onTrace: (trace: Trace | undefined) => void; onSelectVehicle: (vehicleId: string) => void
+  onChoice: (choice: TripChoice) => void; onChange: (id: string) => void; onPick: (side: Side) => void; onTrace: (trace: Trace | undefined) => void; onSelectVehicle: (vehicleId: string) => void; onSelectLine: (routeId: string) => void
+  ride: Ride | null; onRide: OnRide
 }
+type OnRide = (vehicle: Vehicle, stop: TripStop, hops: number) => void
 
 function spotOf(network: StaticNetwork, me: Place | undefined, end: TripEnd | undefined): Spot | undefined {
   if (end?.kind === 'me') return me && { ...me, name: 'Ma position' }
@@ -57,7 +63,7 @@ function spotOf(network: StaticNetwork, me: Place | undefined, end: TripEnd | un
   return stop && { lat: stop.lat, lng: stop.lng, name: stop.parentStationName ?? stop.name, stopId: stop.id }
 }
 
-export function TripSheet({ id, network, place, live, now, vehicles, myStops, choice, troubles, alerts, onChoice, onChange, onPick, onTrace, onSelectVehicle }: TripSheetProps) {
+export function TripSheet({ id, network, place, live, now, vehicles, myStops, choice, troubles, alerts, onChoice, onChange, onPick, onTrace, onSelectVehicle, onSelectLine, ride, onRide }: TripSheetProps) {
   const asked = useMemo(() => readTrip(id), [id]), streets = useStreets()
   const [editing, setEditing] = useState<Side>()
   const { leave } = choice, { journey: chosen, picked = false, lost = false }: TripChoice = choice.id === id ? choice : {}
@@ -108,18 +114,18 @@ export function TripSheet({ id, network, place, live, now, vehicles, myStops, ch
           <>
           {lost && <p className="notice" role="status">Le trajet que tu avais choisi n’est plus possible : un de ses départs est supprimé ou sans nouvelles.</p>}
           <AlertNotes alerts={alerts} routeIds={lines} stopIds={callsAt} />
-          {departure < now + 2 * 3600 && <TroubleBrief network={network} routeIds={lines} troubles={troubles} />}
+          {departure < now + 2 * 3600 && <TroubleBrief network={network} routeIds={lines} troubles={troubles} onSelectLine={onSelectLine} />}
           <h3 className="section-title">Trajets possibles <Legend /></h3>
           <ul className="rows trips" aria-label="Trajets possibles">
             {journeys.map((one) => (
               <li key={one.key} data-chosen={one === journey}>
                 <button type="button" className="trip" aria-expanded={one === journey} onClick={() => onChoice({ leave, id, journey: one, picked: true })}>
-                  <span className="trip-times"><strong><Clock at={one.leaveAt} live={ridden(one)[0]?.live} /> → <Clock at={one.arriveAt} live={ridden(one).at(-1)?.live} /></strong><strong>{lasting(one.arriveAt - one.leaveAt)}</strong></span>
+                  <span className="trip-times"><strong><Clock at={one.leaveAt} live={ridden(one)[0]?.live} /> → <Clock at={one.arriveAt} live={ridden(one).at(-1)?.live} /></strong><strong>{between(one.leaveAt, one.arriveAt)}</strong></span>
                   <span className="trip-line">{one.legs.map((leg, i) => leg.kind === 'ride' ? <RouteBadge key={i} route={network.routesById[leg.routeId]} fallback={leg.routeId} />
                     : <span key={i} className="trip-walk"><Footprints size={16} aria-hidden="true" />{minutes(leg.seconds)} min</span>)}</span>
                   <small>{one.rides ? <>{one.leaveAt < now - 30 ? 'commencé' : formatDay(one.leaveAt, now) ?? (formatWait(one.leaveAt, now) ? formatWait(one.leaveAt, now) === 'proche' ? 'pars maintenant' : `pars dans ${formatWait(one.leaveAt, now)}` : 'plus tard')} · {one.rides === 1 ? 'direct' : one.rides === 2 ? '1 changement' : `${one.rides - 1} changements`}{unsure(one) && <span className="last-one"> · non confirmé</span>}</> : 'tout à pied'}</small>
                 </button>
-                {one === journey && <Steps journey={one} network={network} vehicles={vehicles} onSelectVehicle={onSelectVehicle} />}
+                {one === journey && <Steps journey={one} network={network} vehicles={vehicles} onSelectVehicle={onSelectVehicle} ride={ride} onRide={onRide} />}
               </li>
             ))}
           </ul>
@@ -133,13 +139,15 @@ export function TripSheet({ id, network, place, live, now, vehicles, myStops, ch
 const ridden = ({ legs }: Journey) => legs.filter((leg) => leg.kind === 'ride')
 function Clock({ at, live = false }: { at: number; live?: boolean }) { return <time data-live={live}>{formatTime(at)}</time> }
 
-function Steps({ journey, network, vehicles, onSelectVehicle }: { journey: Journey; network: StaticNetwork; vehicles: Vehicle[]; onSelectVehicle: (vehicleId: string) => void }) {
+function Steps({ journey, network, vehicles, onSelectVehicle, ride, onRide }: { journey: Journey; network: StaticNetwork; vehicles: Vehicle[]; onSelectVehicle: (vehicleId: string) => void; ride: Ride | null; onRide: OnRide }) {
+  const first = journey.legs.findIndex(({ kind }) => kind === 'ride')
   return (
     <ol className="trip-steps">
       {journey.legs.map((leg, i) => {
         const before = journey.legs[i - 1], arrived = !before ? undefined : before.kind === 'ride' ? before.arriveAt : (journey.legs[i - 2] as RideLeg | undefined)?.arriveAt
         if (leg.kind === 'walk') return <li key={i} className="trip-step"><Footprints size={20} aria-hidden="true" /><span>{minutes(leg.seconds)} min à pied, {formatDistance(leg.metres)}<small>jusqu’à {leg.to}</small></span></li>
         const route = network.routesById[leg.routeId], vehicle = vehicles.find(({ tripId, signalLost }) => tripId === leg.tripId && !signalLost), late = leg.planned === undefined ? undefined : Math.floor(leg.leaveAt / 60) - Math.floor(leg.planned / 60)
+        const off = leg.calls.at(-1)!.stop
         const spare = arrived === undefined ? undefined : leg.leaveAt - arrived - (before?.kind === 'walk' ? before.seconds : 0)
         return (
           <li key={i} className="trip-step" style={{ '--line': route?.color } as React.CSSProperties}>
@@ -149,9 +157,12 @@ function Steps({ journey, network, vehicles, onSelectVehicle }: { journey: Journ
               <span>vers {leg.headsign ?? route?.longName}</span>
               <span className="trip-call"><time data-live={leg.live}>{formatTime(leg.leaveAt)}</time><strong>{leg.calls[0].stop.name}</strong></span>
               {late !== undefined && punctuality(late) !== 'onTime' && <small><Delay minutes={late} /></small>}
-              <small>{leg.calls.length === 2 ? '1 arrêt' : `${leg.calls.length - 1} arrêts`}, {lasting(leg.arriveAt - leg.leaveAt)}</small>
+              <small>{leg.calls.length === 2 ? '1 arrêt' : `${leg.calls.length - 1} arrêts`}, {between(leg.leaveAt, leg.arriveAt)}</small>
               <span className="trip-call"><time data-live={leg.live}>{formatTime(leg.arriveAt)}</time><strong>{leg.calls.at(-1)!.stop.name}</strong></span>
               {vehicle && <button type="button" className="text-button" onClick={() => onSelectVehicle(vehicle.id)}>Voir ce {route?.type === 'Tram' ? 'tram' : 'bus'} sur la carte</button>}
+              {ride?.tripId === leg.tripId && ride.stop.sequence === off.sequence ? <span className="trip-bell" role="status"><BellRing size={17} aria-hidden="true" />Sonnera un arrêt avant. Garde l’appli ouverte.</span>
+                : vehicle?.upcomingStops?.some(({ sequence }) => sequence === off.sequence) ? <button type="button" className="trip-ring" onClick={() => onRide(vehicle, off, leg.calls.length - 1)}><BellRing size={18} aria-hidden="true" />Sonner un arrêt avant</button>
+                : i === first && <small>La sonnerie avant ton arrêt sera proposée quand ce {route?.type === 'Tram' ? 'tram' : 'bus'} sera en route.</small>}
             </span>
           </li>
         )

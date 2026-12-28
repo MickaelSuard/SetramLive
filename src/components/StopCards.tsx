@@ -9,14 +9,17 @@ import { RouteBadge } from './RouteBadge'
 
 const LINES = 3
 const CANCELED_WITHIN = 3600
-type StopCardsProps = { stops: ReadonlyArray<{ stop: Stop; metres?: number }>; network: StaticNetwork; troubles: ReadonlyMap<string, Trouble>; live: ReadonlyMap<string, LiveTrip>; now: number; onSelect: (stopId: string) => void }
+type StopCardsProps = { stops: ReadonlyArray<{ stop: Stop; metres?: number }>; network: StaticNetwork; troubles: ReadonlyMap<string, Trouble>; live: ReadonlyMap<string, LiveTrip>; now: number; /** Getting there later: waits are counted from then. */ arrival?: number; onSelect: (stopId: string) => void }
+
+/** From the times as they are shown, or the sum would look wrong. */
+const waitFrom = (arrival: number, dueAt: number) => { const wait = Math.floor(dueAt / 60) - Math.floor(arrival / 60); return wait < 60 ? `attente ${wait} min` : undefined }
 
 /** Stops with their next departures, each opening its sheet. */
 export function StopCards({ stops, ...props }: StopCardsProps) {
   return <ul className="rows">{stops.map(({ stop, metres }) => <StopCard key={stop.id} stop={stop} metres={metres} {...props} />)}</ul>
 }
 
-const StopCard = memo(function StopCard({ stop, metres, network, troubles, live, now, onSelect }: Omit<StopCardsProps, 'stops'> & { stop: Stop; metres?: number }) {
+const StopCard = memo(function StopCard({ stop, metres, network, troubles, live, now, arrival, onSelect }: Omit<StopCardsProps, 'stops'> & { stop: Stop; metres?: number }) {
   const groups = useMemo(() => nextPassages(network, stop.id, now, live), [network, stop.id, now, live])
   // The next departure that runs, on each line.
   const lines = groups.flatMap(({ key, routeId, headsign, passages, last }) => { const next = passages.find(({ canceled }) => !canceled); return next ? [{ key, routeId, headsign, next, final: next === last }] : [] }).sort((a, b) => a.next.dueAt - b.next.dueAt)
@@ -34,7 +37,7 @@ const StopCard = memo(function StopCard({ stop, metres, network, troubles, live,
             <span key={key} className="stop-card-line">
               <RouteBadge route={route} fallback={routeId} />
               <span>{headsign ?? route?.longName ?? 'Destination non précisée'}{troubles.has(routeId) && <small className="last-one"> perturbé</small>}</span>
-              <span className="stop-card-time" data-live={next.live}><small>{final && <span className="last-one">dernier </span>}{formatDay(next.dueAt, now) ?? formatWait(next.dueAt, now)}</small> <strong>{formatTime(next.dueAt)}</strong></span>
+              <span className="stop-card-time" data-live={next.live}><small>{final && <span className="last-one">dernier </span>}{formatDay(next.dueAt, now) ?? (arrival === undefined ? formatWait(next.dueAt, now) : waitFrom(arrival, next.dueAt))}</small> <strong>{formatTime(next.dueAt)}</strong></span>
             </span>
           )
         })}

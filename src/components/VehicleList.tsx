@@ -23,18 +23,21 @@ type VehicleListProps = {
   onSelect: (vehicleId: string) => void
 }
 
-export function VehicleList({ network, vehicles, live, now, filter, loading, failed, error, children, onFilter, onSelect }: VehicleListProps) {
+export function VehicleList({ network, vehicles: all, live, now, filter, loading, failed, error, children, onFilter, onSelect }: VehicleListProps) {
+  // Those on no line take nobody anywhere: they stay on the map only.
+  const vehicles = network ? all.filter(({ route }) => route) : all
   const count = (type: FleetFilter) => type === 'all' ? vehicles.length : vehicles.filter(({ route }) => route?.type === type).length
   const visible = vehicles.filter(({ route }) => filter === 'all' || route?.type === filter)
   return (
     <>
+      {children}
+      <h2 className="section-title">Véhicules en circulation</h2>
       <div className="types" role="group" aria-label="Type de véhicule">
         {([['all', 'Tous'], ['Bus', 'Bus'], ['Tram', 'Trams']] as const).map(([type, label]) => (
           <button key={type} type="button" aria-pressed={filter === type} onClick={() => onFilter(type)}>{label} <small>{count(type)}</small></button>
         ))}
       </div>
       {error && <p className="notice" role="status">{error}</p>}
-      {children}
       <ul className="rows">
         {visible.map((vehicle) => {
           const next = vehicle.upcomingStops?.[0]

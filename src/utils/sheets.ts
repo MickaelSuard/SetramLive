@@ -1,10 +1,10 @@
-export type Selection = { kind: 'vehicle' | 'stop' | 'line' | 'trip' | 'race' | 'punctual' | 'near'; id: string }
+export type Selection = { kind: 'vehicle' | 'stop' | 'line' | 'trip' | 'race' | 'punctual' | 'near' | 'mine'; id: string }
 /** What is open, kept with each step of the browser's history. `depth` counts our own steps, so that closing never leaves the site. */
 export type Side = 'from' | 'to'
 export type Sheets = { depth: number; opened: Selection[]; driven: string | null; /** End of the journey being chosen on the map. */ picking?: Side }
 
 export const NOTHING: Sheets = { depth: 0, opened: [], driven: null }
-const KINDS = ['vehicle', 'stop', 'line', 'trip', 'race', 'punctual', 'near']
+const KINDS = ['vehicle', 'stop', 'line', 'trip', 'race', 'punctual', 'near', 'mine']
 
 /** History can hold anything, from an older release for instance. */
 export function readSheets(state: unknown): Sheets {

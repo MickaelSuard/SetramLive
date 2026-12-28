@@ -22,7 +22,7 @@ export function PunctualEntry({ onOpen }: { onOpen: () => void }) {
 export function PunctualHead({ onClose }: { onClose: () => void }) {
   return (
     <div className="sheet-head">
-      <div className="sheet-title"><h2>Ponctualité</h2><p>À l’heure : jamais en avance, moins de 2 min de retard</p></div>
+      <div className="sheet-title"><h2>Ponctualité</h2><p>À l’heure : moins de 2 min de retard, et pas en avance</p></div>
       <button type="button" className="icon-button" aria-label="Fermer la ponctualité" onClick={onClose}><X size={20} aria-hidden="true" /></button>
     </div>
   )
@@ -55,8 +55,8 @@ export function PunctualSheet({ network, vehicles, live, now, onSelectLine }: { 
           {ranked.map(([route, one]) => (
             <li key={route.id}><button type="button" className="row" onClick={() => onSelectLine(route.id)}>
               <RouteBadge route={route} />
-              <span className="row-main"><Bar {...one} /><small className="told">9 passages sur 10 : {one.worst < 2 ? 'pas de retard' : `moins de ${one.worst + 1} min de retard`}</small></span>
-              <span className="punctual-share"><strong>{share(one.onTime, one.calls)}</strong> %</span>
+              <span className="row-main"><Bar {...one} /><small className="told">{one.worst < 2 ? 'Presque jamais en retard' : `Retard : moins de ${one.worst + 1} min, 9 fois sur 10`}</small></span>
+              <span className="punctual-share"><strong>{share(one.onTime, one.calls)}</strong> %<small>à l’heure</small></span>
             </button></li>
           ))}
         </ul>
