@@ -1,10 +1,12 @@
-import { ArrowUpDown, BellRing, ChevronRight, Footprints, Route as RouteIcon, X } from 'lucide-react'
+import { ArrowUpDown, BellRing, ChevronRight, Footprints, Route as RouteIcon, Search, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { MyPlace } from '../hooks/useMyPlace'
 import { useStreets } from '../hooks/useStreets'
 import type { StaticNetwork, Stop, TripStop, Vehicle } from '../types/transit'
 import { Planner, refresh } from '../utils/journeys'
 import type { Journey, RideLeg, Spot } from '../utils/journeys'
+import { linesAt } from '../utils/connections'
+import { findStops } from '../utils/findStops'
 import type { LiveTrip } from '../utils/livePassages'
 import { formatDistance, isInTown } from '../utils/nearby'
 import type { Place } from '../utils/nearby'
@@ -16,6 +18,7 @@ import type { Side } from '../utils/sheets'
 import type { Trace, TripEnd } from '../utils/trip'
 import { Delay } from './Delay'
 import { Legend } from './Legend'
+import { LineDots } from './LineDots'
 import { RouteBadge } from './RouteBadge'
 import { ShareButton } from './ShareButton'
 import { AlertNotes, TroubleBrief } from './Trouble'
@@ -52,7 +55,7 @@ export function TripHead({ id, onClose }: { id: string; onClose: () => void }) {
 type TripSheetProps = Troubles & {
   id: string; network: StaticNetwork; place: MyPlace; live: ReadonlyMap<string, LiveTrip>; now: number; vehicles: Vehicle[]; myStops: ReadonlyArray<{ stop: Stop }>; choice: TripChoice
   onChoice: (choice: TripChoice) => void; onChange: (id: string) => void; onPick: (side: Side) => void; onTrace: (trace: Trace | undefined) => void; onSelectVehicle: (vehicleId: string) => void; onSelectLine: (routeId: string) => void
-  ride: Ride | null; onRide: OnRide
+  ride: Ride | null; onRide: OnRide; /** A name is being typed: the keyboard takes half the screen. */ onTyping: (typing: boolean) => void
 }
 type OnRide = (vehicle: Vehicle, stop: TripStop, hops: number) => void
 
@@ -63,9 +66,9 @@ function spotOf(network: StaticNetwork, me: Place | undefined, end: TripEnd | un
   return stop && { lat: stop.lat, lng: stop.lng, name: stop.parentStationName ?? stop.name, stopId: stop.id }
 }
 
-export function TripSheet({ id, network, place, live, now, vehicles, myStops, choice, troubles, alerts, onChoice, onChange, onPick, onTrace, onSelectVehicle, onSelectLine, ride, onRide }: TripSheetProps) {
+export function TripSheet({ id, network, place, live, now, vehicles, myStops, choice, troubles, alerts, onChoice, onChange, onPick, onTrace, onSelectVehicle, onSelectLine, ride, onRide, onTyping }: TripSheetProps) {
   const asked = useMemo(() => readTrip(id), [id]), streets = useStreets()
-  const [editing, setEditing] = useState<Side>()
+  const [editing, setEditing] = useState<Side | undefined>(() => !asked.to ? 'to' : !asked.from ? 'from' : undefined)
   const { leave } = choice, { journey: chosen, picked = false, lost = false }: TripChoice = choice.id === id ? choice : {}
   const planner = useMemo(() => streets === undefined ? undefined : new Planner(network, streets ?? undefined), [network, streets])
   const from = useMemo(() => spotOf(network, place.anchor, asked.from), [network, place.anchor, asked]), to = useMemo(() => spotOf(network, place.anchor, asked.to), [network, place.anchor, asked])
@@ -93,7 +96,7 @@ export function TripSheet({ id, network, place, live, now, vehicles, myStops, ch
     return (
       <>
         <button type="button" className="trip-end" aria-expanded={editing === side} onClick={() => setEditing(editing === side ? undefined : side)}><small>{label}</small><strong data-empty={!one}>{name}</strong></button>
-        {editing === side && <EndPicker network={network} withMe={asked[side === 'from' ? 'to' : 'from']?.kind !== 'me'} myStops={myStops} onSet={(value) => set(side, value)} onMap={() => { setEditing(undefined); onPick(side) }} />}
+        {editing === side && <EndPicker key={side} network={network} now={now} onTyping={onTyping} withMe={asked[side === 'from' ? 'to' : 'from']?.kind !== 'me'} myStops={myStops} onSet={(value) => set(side, value)} onMap={() => { setEditing(undefined); onPick(side) }} />}
       </>
     )
   }
@@ -171,19 +174,36 @@ function Steps({ journey, network, vehicles, onSelectVehicle, ride, onRide }: { 
   )
 }
 
-function EndPicker({ network, withMe, myStops, onSet, onMap }: { network: StaticNetwork; withMe: boolean; myStops: ReadonlyArray<{ stop: Stop }>; onSet: (end: TripEnd) => void; onMap: () => void }) {
+const FOUND = 8
+function EndPicker({ network, now, withMe, myStops, onSet, onMap, onTyping }: { network: StaticNetwork; now: number; onTyping: (typing: boolean) => void; withMe: boolean; myStops: ReadonlyArray<{ stop: Stop }>; onSet: (end: TripEnd) => void; onMap: () => void }) {
   const letters = useMemo(() => {
     const groups = new Map<string, Stop[]>()
     for (const stop of network.stationStops.filter(({ routeIds }) => routeIds.length).sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }))) { const letter = stop.name.normalize('NFD')[0].toUpperCase(), key = /[A-Z]/.test(letter) ? letter : '0–9'; groups.set(key, [...groups.get(key) ?? [], stop]) }
     return [...groups]
   }, [network])
+  const [typed, setTyped] = useState(''), found = useMemo(() => findStops(network.stationStops, typed, FOUND + 1), [network, typed]), choose = ({ id }: Stop) => onSet({ kind: 'stop', id })
+  useEffect(() => () => onTyping(false), [onTyping])
+  const search = (
+    <label className="trip-search"><Search size={20} aria-hidden="true" />
+      <input type="search" aria-label="Chercher un arrêt" placeholder="Nom de l’arrêt" enterKeyHint="go" autoComplete="off" autoCorrect="off" spellCheck={false} value={typed} onFocus={() => onTyping(true)} onChange={(event) => setTyped(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Enter' && found.length) choose(found[0]) }} />
+    </label>
+  )
+  if (typed.trim()) return (
+    <div className="trip-picker">
+      {search}
+      {found.slice(0, FOUND).map((stop) => <button key={stop.id} type="button" className="trip-found" onClick={() => choose(stop)}><span>{stop.name}</span><LineDots routes={linesAt(network, stop.id, now)} /></button>)}
+      <p role="status">{!found.length ? 'Aucun arrêt à ce nom. Pour une adresse, efface puis touche « Choisir sur la carte ».' : found.length > FOUND ? 'Il y en a d’autres : continue à taper.' : ''}</p>
+    </div>
+  )
   return (
     <div className="trip-picker">
+      {search}
       {withMe && <button type="button" onClick={() => onSet({ kind: 'me' })}>Ma position</button>}
       <button type="button" onClick={onMap}>Choisir sur la carte</button>
       {myStops.map(({ stop }) => <button key={stop.id} type="button" onClick={() => onSet({ kind: 'stop', id: stop.id })}>★ {stop.name}</button>)}
       <select aria-label="Choisir un arrêt" value="" onChange={(event) => { if (event.target.value) onSet({ kind: 'stop', id: event.target.value }) }}>
-        <option value="">Choisir un arrêt…</option>
+        <option value="">Tous les arrêts, de A à Z…</option>
         {letters.map(([letter, stops]) => <optgroup key={letter} label={letter}>{stops.map((stop) => <option key={stop.id} value={stop.id}>{stop.name}</option>)}</optgroup>)}
       </select>
     </div>

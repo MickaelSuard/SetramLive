@@ -10,6 +10,8 @@ type PanelProps = {
   floating?: ReactNode
   /** Leaves the whole map free, as low as the panel goes. */
   lowered?: boolean
+  /** Takes the whole height, above the keyboard. */
+  raised?: boolean
   children: ReactNode
 }
 
@@ -17,12 +19,17 @@ const SHEET = '(max-width: 740px) and (orientation: portrait)'
 const SNAPS: Snap[] = ['peek', 'half', 'full']
 
 /** Side panel on wide screens, bottom sheet dragged between three heights on phones. */
-export function Panel({ detail, label, head, floating, lowered = false, children }: PanelProps) {
+export function Panel({ detail, label, head, floating, lowered = false, raised = false, children }: PanelProps) {
   const [snap, setSnap] = useState<Snap>(detail ? 'half' : 'peek')
   const [shown, setShown] = useState(detail)
   if (shown !== detail) {
     setShown(detail)
     setSnap(detail ? 'half' : 'peek')
+  }
+  const [wasRaised, setWasRaised] = useState(raised)
+  if (wasRaised !== raised) {
+    setWasRaised(raised)
+    if (detail) setSnap(raised ? 'full' : 'half')
   }
   const [wasLowered, setWasLowered] = useState(lowered)
   if (wasLowered !== lowered) {
@@ -85,7 +92,7 @@ export function Panel({ detail, label, head, floating, lowered = false, children
   }
 
   return (
-    <aside ref={panel} className="panel" data-snap={snap} data-detail={detail !== null} aria-label={label}>
+    <aside ref={panel} className="panel" data-snap={snap} data-detail={detail !== null} data-raised={raised} aria-label={label}>
       {floating}
       <div ref={grip} className="panel-grip" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
         <button type="button" className="panel-handle" aria-expanded={snap !== 'peek'} aria-label={snap === 'peek' ? 'Déplier le volet' : 'Replier le volet'}

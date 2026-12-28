@@ -96,7 +96,7 @@ function App() {
   const cab = Boolean(selectedVehicle && drivenId === selectedVehicleId && !useFallbackMap)
   const racing = selection?.kind === 'race', near = selection?.kind === 'near', mine = selection?.kind === 'mine', onLine = selection?.kind === 'line', tripId = selection?.kind === 'trip' ? selection.id : null
   // The journey being looked at, as the map draws it.
-  const [tripChoice, setTripChoice] = useState<TripChoice>({}), [trace, setTrace] = useState<Trace>(), picks = picking !== null && tripId !== null, [menu, setMenu] = useState(false)
+  const [tripChoice, setTripChoice] = useState<TripChoice>({}), [trace, setTrace] = useState<Trace>(), picks = picking !== null && tripId !== null, [menu, setMenu] = useState(false), [typing, setTyping] = useState(false)
   const online = useOnline(), { theme, setTheme, dark } = useTheme(), [mapDark, setMapDark] = useState(dark), punctual = selection?.kind === 'punctual'
   // New colours take a new map: not under the driver's view, which would start again.
   if (!cab && mapDark !== dark) setMapDark(dark)
@@ -173,7 +173,7 @@ function App() {
         {ride && rideNow && !picks && <RideBar ride={ride} state={rideNow} route={network?.routesById[network.tripsById[ride.tripId]?.routeId ?? '']} dueAt={rideTime} onOpen={() => { if (cab && ride.vehicleId === selectedVehicleId) leaveCab(); else selectVehicle(ride.vehicleId) }} onEnd={endRide} />}
         {!wantedMap.failed && !wantedMap.part && <div className="map-status" role="status">Chargement de la carte…</div>}
       </main>
-      <Panel detail={selection ? `${selection.kind}:${selection.id}` : null} label={selection ? 'Détail' : 'Lignes et véhicules'} head={head} lowered={cab || picks || menu}
+      <Panel detail={selection ? `${selection.kind}:${selection.id}` : null} label={selection ? 'Détail' : 'Lignes et véhicules'} head={head} lowered={cab || picks || menu} raised={typing}
         floating={selectedVehicle && !following && !cab && (
           <button type="button" className="follow" onClick={() => setFollowing(true)}><LocateFixed size={17} aria-hidden="true" /> Reprendre le suivi</button>
         )}>
@@ -184,7 +184,7 @@ function App() {
             : selectedStopId ? <p className="empty">{network ? 'Cet arrêt n’existe plus dans les horaires publiés.' : 'Chargement des arrêts…'}</p>
             : onLine ? network && lineRoute ? <><AlertNotes alerts={alerts} routeIds={[lineRoute.id]} stopIds={lineStops} /><TroubleNote route={lineRoute} troubles={troubles} alerts={alerts} /><LineSheet key={lineRoute.id} route={lineRoute} network={network} now={quarter} running={listed.length} onSelectStop={(id) => open({ kind: 'stop', id }, true)} onShowVehicles={() => pickLine(lineRoute.id)} /></>
               : <p className="empty">{network ? 'Cette ligne n’existe plus dans les horaires publiés.' : 'Chargement des horaires…'}</p>
-            : tripId !== null ? network ? <TripSheet id={tripId} network={network} troubles={troubles} alerts={alerts} place={place} live={live} now={quarter} vehicles={shown} myStops={myStops} choice={tripChoice} onChoice={setTripChoice} onChange={turn} onPick={pick} onTrace={setTrace} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} onSelectLine={openLine} ride={ride} onRide={startRide} />
+            : tripId !== null ? network ? <TripSheet id={tripId} network={network} troubles={troubles} alerts={alerts} place={place} live={live} now={quarter} vehicles={shown} myStops={myStops} choice={tripChoice} onChoice={setTripChoice} onChange={turn} onPick={pick} onTrace={setTrace} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} onSelectLine={openLine} ride={ride} onRide={startRide} onTyping={setTyping} />
               : <p className="empty">Chargement des horaires…</p>
             : punctual ? <PunctualSheet network={network} vehicles={shown} live={live} now={quarter} onSelectLine={openLine} />
             : racing ? <RaceSheet network={network} vehicles={shown} live={live} now={now} onSelectVehicle={(id) => open({ kind: 'vehicle', id }, true)} />
