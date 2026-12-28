@@ -68,6 +68,9 @@ function offsetAfter({ runs, total }: Course, seconds: number) {
   return Math.min(total, (low + Math.min(1, (seconds - runs[low]) / (runs[high] - runs[low] || 1))) * STEP)
 }
 
+/** Metres per second usual around a place, stops left out. */
+export const usualSpeed = (course: Course, at: number) => { const from = Math.max(0, at - 30), to = Math.min(course.total, at + 30), seconds = runAt(course, to) - runAt(course, from); return seconds > 0 ? (to - from) / seconds : 1 / USUAL }
+
 /** Usual seconds between two places, stays included. */
 export const usualTime = (course: Course, from: number, to: number) => runAt(course, to) - runAt(course, from) + course.stops.reduce((sum, { at, stay }) => at > from && at < to ? sum + stay : sum, 0)
 

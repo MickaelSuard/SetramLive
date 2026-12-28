@@ -1,5 +1,5 @@
 import type { LatLng, Shape, Vehicle } from '../types/transit'
-import { stopBeside, whereNow } from './course.ts'
+import { stopBeside, usualSpeed, whereNow } from './course.ts'
 import type { Course } from './course'
 import { confirmedSegment, interpolateVehicle, matchTramFix, offsetOnRoute, pathBetweenVehiclePoints, placeOnRoute, playbackExpired, tramFallbackBearing } from './vehicle.ts'
 import type { VehiclePosition } from './vehicle'
@@ -13,6 +13,8 @@ const MOVING_KMH = 3
 const HORIZON_S = 45
 /** Further than this from where it should be, it is put there at once. */
 const JUMP_M = 350
+/** Metres per second no tram is seen to go beyond here. */
+const TRAM_MOST = 50 / 3.6
 const SHIFT_MS = 1_500
 
 type Fix = {
@@ -192,7 +194,8 @@ export function advance(timeline: Timeline, now: number, elapsed: number) {
   const gate = course.stops.findIndex(({ at }, k) => at >= ride.at - .3 && (aim.stop === k || aim.at < at)), left = gate < 0 ? Infinity : course.stops[gate].at - ride.at
   // Ahead of a vehicle seen standing just short of its stop, it waits there too.
   if (gap < 0 && left < 40) wanted = Math.max(wanted, braking(left))
-  wanted = Math.min(wanted, braking(left))
+  // Catching up must not look like racing: a little over what is usual here, no more.
+  wanted = Math.min(wanted, braking(left), usualSpeed(course, ride.at) * 1.6 + 1, isTram(timeline.vehicle) ? TRAM_MOST : Infinity)
   ride.speed = Math.max(0, ride.speed + Math.max(-2 * seconds, Math.min(1.4 * seconds, wanted - ride.speed)))
   const end = Math.min(course.total, ride.at + left, halted && gap >= 0 ? aim.at : Infinity)
   ride.at = Math.max(ride.at, Math.min(end, ride.at + ride.speed * seconds))
@@ -202,16 +205,22 @@ export function advance(timeline: Timeline, now: number, elapsed: number) {
 /** The speed from which a vehicle can still stop within that distance. */
 const braking = (metres: number) => Math.max(.6, Math.sqrt(2.4 * Math.max(0, metres)))
 
+/**
+ * Km/h to tell. The picture hurries to join the next fix, which the real vehicle does not: tell at most what is usual at
+ * this place, or a little more when the vehicle itself said so. Away from its route only its own word is known.
+ */
+const told = (drawn: number, reported = 0, usual?: number) => Math.min(drawn, usual === undefined ? Math.max(reported, 20) : Math.min(Math.max(reported, usual), usual * 1.15))
+
 /** What to draw now: the position, and the vehicle's state there. */
 export function drawnVehicle(timeline: Timeline): Vehicle & VehiclePosition {
   const { course, ride, glide, fix, vehicle } = timeline, { lat, lng, bearing, alongRoute } = placed(timeline)
   const base = { ...vehicle, lat, lng, bearing, alongRoute }
   if (!ride || !course) {
     const moving = glide && glide.now < glide.end, metres = glide ? metresBetween(glide.from, fix.position) : 0
-    const speed = moving && metres > 5 ? metres / (glide.end - glide.start) * 3600 : 0
+    const speed = moving && metres > 5 ? told(metres / (glide.end - glide.start) * 3600, fix.vehicle.speed) : 0
     return { ...base, dwelling: Boolean(vehicle.dwelling && !speed), speed }
   }
-  const speed = ride.speed * 3.6 < 2 ? 0 : ride.speed * 3.6
+  const speed = ride.speed * 3.6 < 2 ? 0 : told(ride.speed * 3.6, fix.vehicle.speed, usualSpeed(course, ride.at) * 3.6)
   if (vehicle.tripId !== fix.vehicle.tripId || !course.calls.length) return { ...base, dwelling: Boolean(vehicle.dwelling && !speed), speed }
   const stop = speed ? -1 : ride.stop ?? stopBeside(course, ride.at), at = course.stops[stop]
   const passed = stop >= 0 ? stop : course.stops.findLastIndex((stop) => stop.at <= ride.at)

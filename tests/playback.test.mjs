@@ -88,8 +88,8 @@ test('sans tracé connu, il rejoint ses relevés sans rien inventer', () => {
 test('le tracé chargé après coup fait partir le véhicule de là où il est dessiné', () => {
   const before = receiveFix(undefined, bus(0, 700), 1_010_000), after = receiveFix(before, bus(0, 700), 1_010_000, 's', shape, free)
   assert.ok(Math.abs(metres(drawnVehicle(after)) - 700) < 1)
-  for (let ms = 0; ms < 12_000; ms += 50) advance(after, 1_010_000 + ms, 50)
-  assert.ok(Math.abs(metres(drawnVehicle(after)) - (700 + 22 * 7)) < 15); assert.equal(after.jumps, 0)
+  for (let ms = 0; ms < 20_000; ms += 50) advance(after, 1_010_000 + ms, 50)
+  assert.ok(Math.abs(metres(drawnVehicle(after)) - (700 + 30 * 7)) < 15); assert.equal(after.jumps, 0)
 })
 test('l’heure du flux se cale sur la publication la plus fraîche, même si l’horloge du téléphone est fausse', () => {
   observeFeed(2000, 1_990_000); assert.equal(feedNow(1_990_000), 2_000_000)
@@ -104,9 +104,22 @@ test('un tram qui roule à contresens de sa course annoncée est suivi, un relev
   const noise = run([[0, 2000], [10, 2070], [20, 1990], [30, 2210]])
   assert.ok(forward(noise)); assert.equal(noise.at(-1).jumps, 0)
 })
-test('le compteur donne la vitesse du véhicule à l’écran', () => {
-  const drawn = play([bus(0, 700, { speed: 0 }), ...Array.from({ length: 6 }, (_, i) => bus(10 + i * 10, 700 + i * 90))], 70, { course: withStops })
-  drawn.slice(1).forEach(({ m, vehicle }, i) => { const real = (m - drawn[i].m) * 3.6; if (real > 8) assert.ok(Math.abs(vehicle.speed - real) < 6, `${real} ${vehicle.speed}`); if (real < .5) assert.ok(vehicle.speed < 6) })
+test('le compteur suit le véhicule à l’écran, sans jamais dire 0 quand il roule', () => {
+  const drawn = play([bus(0, 700, { speed: 0 }), ...Array.from({ length: 6 }, (_, i) => bus(10 + i * 10, 700 + i * 70))], 70, { course: withStops })
+  drawn.slice(1).forEach(({ m, vehicle }, i) => { const real = (m - drawn[i].m) * 3.6; if (real > 8) assert.ok(vehicle.speed > 5 && vehicle.speed < real + 6, `${real} ${vehicle.speed}`); if (real < .5) assert.ok(vehicle.speed < 6) })
+})
+test('un véhicule qui rattrape son retard à l’écran n’annonce pas cette vitesse-là', () => {
+  // Usual here: 25 km/h. It stands 200 m behind, then has to be joined.
+  for (const type of ['Bus', 'Tram']) {
+    const drawn = play([bus(0, 700), bus(10, 770), bus(20, 1040), ...Array.from({ length: 8 }, (_, i) => bus(30 + i * 10, 1110 + i * 70))].map(fix => ({ ...fix, route: { type } })), 100, { course: layCourse(shape.points, type === 'Tram', pace), geometry: { ...shape, mappedRails: type === 'Tram' } })
+    const shown = drawn.slice(1).map(({ m }, i) => (m - drawn[i].m) * 3.6)
+    assert.ok(Math.max(...shown) > 32, 'il rattrape bien'); assert.ok(Math.max(...shown) < 25.2 * 1.6 + 5, `sans foncer : ${Math.max(...shown)}`)
+    assert.ok(drawn.every(({ vehicle }) => vehicle.speed <= 25.2 * 1.15 + .1), `compteur ${Math.max(...drawn.map(({ vehicle }) => vehicle.speed))}`)
+  }
+})
+test('le compteur va un peu au-delà de l’habitude quand le véhicule l’annonce lui-même', () => {
+  const fast = play(Array.from({ length: 12 }, (_, i) => bus(i * 10, i * 85, { speed: 31 })), 110), top = Math.max(...fast.map(({ vehicle }) => vehicle.speed))
+  assert.ok(top > 27 && top < 30, `${top}`)
 })
 test('un tram garé au-delà du bout de sa ligne est montré où il se trouve, puis rejoint ses rails', () => {
   const rails = { ...shape, mappedRails: true }, course = layCourse(shape.points, true, pace), tram = (seconds, m, extra) => bus(seconds, m, { route: { type: 'Tram' }, speed: 0, atTerminus: true, ...extra })
