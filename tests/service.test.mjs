@@ -108,8 +108,16 @@ test('un tram passe de l’autre côté : l’endroit n’est plus dit bloqué',
 })
 test('des départs annoncés à l’heure mais que personne ne fait : la ligne est signalée, même sans aucun retard', () => {
   const n = network([['1', h(9, 58)], ['2', h(10)], ['3', h(9, 50)]]), memory = newMemory(), at0 = at('10:08'), fleet = (now) => [{ tripId: 'ailleurs', routeId: 'T9', timestamp: now }]
-  const live = new Map([told('1', '09:58', '10:09', '10:19'), told('2', '10:00', '10:10', '10:20')]), { troubles, live: read } = readService(n, live, fleet(at0), at0, all, memory)
+  const live = new Map([told('1', '09:58', '10:11', '10:21'), told('2', '10:00', '10:12', '10:22')]), look = (s) => readService(n, live, fleet(at0 + s), at0 + s, all, memory)
+  assert.deepEqual([look(0), look(45), look(60)].map(({ troubles }) => troubles.size), [0, 0, 0], 'le temps d’être sûr que personne n’est là')
+  const { troubles, live: read } = look(105)
   assert.deepEqual([troubles.get('T1').running, read.get('1').silent, read.get('2').silent], [0, true, true])
+})
+test('à l’ouverture, deux trams oubliés par le flux puis revenus : aucune alerte, et « aucune perturbation » attend d’être sûr', () => {
+  const n = tramway([['1', h(10)], ['2', h(10, 1)], ['3', h(10, 2)], ['4', h(9, 59)]]), memory = newMemory(), start = at('10:08')
+  const live = new Map([told('1', '10:00', '10:10', '10:20'), told('2', '10:01', '10:11', '10:21'), told('3', '10:02', '10:12', '10:22'), told('4', '09:59', '10:12', '10:22')])
+  const look = (s, ...ids) => { const { troubles, settled } = readService(n, live, ids.map((id) => seen(id, start + s)), start + s, all, memory); return [troubles.size, settled] }
+  assert.deepEqual([look(0, '1', '2'), look(15, '1', '2', '3', '4'), look(60, '1', '2'), look(105, '3', '4'), look(300, '1', '2', '3', '4')], [[0, false], [0, false], [0, false], [0, true], [0, true]])
 })
 test('à l’ouverture, un seul véhicule muet un instant ne fait pas une perturbation', () => {
   const n = network([['1', h(10)], ['2', h(10, 1)], ['3', h(10, 2)], ['4', h(9, 59)]]), memory = newMemory(), live = new Map([told('1', '10:00', '10:10', '10:20'), told('2', '10:01', '10:11', '10:21'), told('3', '10:02', '10:12', '10:22'), told('4', '09:59', '10:12', '10:22')])

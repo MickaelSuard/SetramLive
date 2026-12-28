@@ -23,6 +23,6 @@ export function useService(network: StaticNetwork | undefined, live: ReadonlyMap
     }, 120_000)
     return () => { stop(); controller.abort() }
   }, [])
-  const service = useMemo((): Service => network ? readService(network, live, vehicles, now, followed, memory) : { live, troubles: new Map(), held: new Map() }, [network, live, vehicles, now])
+  const service = useMemo((): Service => network ? readService(network, live, vehicles, now, followed, memory) : { live, troubles: new Map(), held: new Map(), settled: false }, [network, live, vehicles, now])
   return useMemo(() => ({ ...service, alerts }), [service, alerts])
 }

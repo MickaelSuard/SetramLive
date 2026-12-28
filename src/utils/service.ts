@@ -7,7 +7,7 @@ import { runsOn, serviceDay, tripStopTimes } from './timetable.ts'
 export type Trouble = { routeId: string; running: number; late: number; /** Departures that should be on their way and that nobody has heard of. */ silent: number; expected: number; /** The vehicle that has been standing for longest. */ held?: Held; /** Nothing gets past this place any more. */ wall?: { name: string; since: number } }
 /** Standing far longer than a stop or a red light takes. `minutes` since it left the stop before `name`. */
 export type Held = { tripId: string; stationId: string; name: string; minutes: number }
-export type Service = { live: ReadonlyMap<string, LiveTrip>; troubles: ReadonlyMap<string, Trouble>; /** By trip. */ held: ReadonlyMap<string, Held> }
+export type Service = { live: ReadonlyMap<string, LiveTrip>; troubles: ReadonlyMap<string, Trouble>; /** By trip. */ held: ReadonlyMap<string, Held>; /** Watched for long enough to say that nothing is wrong. */ settled: boolean }
 type Under = Pick<Vehicle, 'tripId' | 'routeId' | 'timestamp' | 'stopId'>
 type Planned = { trip: TripInfo & { routeId: string }; start: number; end: number }
 
@@ -63,8 +63,8 @@ const HOPELESS = 45
 const CONFIRMED_S = 40, OVER_S = 600, BUS_OVER_S = 60
 /** Told to have left this long ago, though no vehicle has ever been on it. Never seen on an ordinary day. */
 const GHOST_S = 300
-/** Just opened, a vehicle that is quiet for a moment looks like one that does not exist. */
-const SETTLED_S = 180
+/** The feed forgets a vehicle now and then, for an answer or two: just opened, that looks like one that does not exist. Until then only what is seen counts, not what is missing. */
+const SETTLED_S = 60
 /** Vehicles may end their trip this much early. */
 const EARLY_S = 360
 /** Seconds beyond the usual between two stops. On an ordinary day a tram never stands for the longer one. */
@@ -80,8 +80,9 @@ const WALL_S = 1_800
 export function readService(network: StaticNetwork, live: ReadonlyMap<string, LiveTrip>, vehicles: readonly Under[], now: number, followed: (routeId: string) => boolean, memory: Memory = newMemory()): Service {
   const seen = new Map(vehicles.flatMap(({ tripId, routeId, timestamp }) => tripId && now - (timestamp ?? 0) < FRESH_S ? [[tripId, network.tripsById[tripId]?.routeId ?? routeId] as const] : []))
   // Without news of anyone, the feed is at fault, not the lines.
-  if (!live.size || !seen.size) return { live, troubles: new Map(), held: new Map() }
+  if (!live.size || !seen.size) return { live, troubles: new Map(), held: new Map(), settled: false }
   memory.opened ??= now
+  const settled = now - memory.opened >= SETTLED_S + CONFIRMED_S
   for (const id of seen.keys()) memory.ran.set(id, now)
   for (const [id, at] of memory.ran) if (now - at > 3 * 3600) { memory.ran.delete(id); memory.behind.delete(id) }
   const marked = new Map<string, LiveTrip>(), lines = new Map<string, Trouble & { put: number; veryLate: number; ghosts: number }>()
@@ -133,8 +134,8 @@ export function readService(network: StaticNetwork, live: ReadonlyMap<string, Li
   for (const [routeId, { put, veryLate, ghosts, ...state }] of lines) {
     const longest = [...held.values()].filter(({ tripId }) => seen.get(tripId) === routeId).sort((a, b) => b.minutes - a.minutes)[0]
     if (longest) state.held = longest
-    const missing = state.silent + ghosts, few = state.running * 2 < state.expected || state.expected > 2 && state.running * 2 === state.expected
-    const odd = stuck.has(routeId) || veryLate >= 2 || put >= 2 || ghosts >= 2 || (veryLate || put || longest || ghosts && few && now - memory.opened >= SETTLED_S) && missing || longest && put || state.silent >= 3 && state.silent * 2 > state.expected
+    const watched = now - memory.opened >= SETTLED_S, gone = watched ? ghosts : 0, missing = watched ? state.silent + ghosts : 0, few = state.running * 2 < state.expected || state.expected > 2 && state.running * 2 === state.expected
+    const odd = stuck.has(routeId) || veryLate >= 2 || put >= 2 || gone >= 2 || (veryLate || put || longest || gone && few) && missing || longest && put || watched && state.silent >= 3 && state.silent * 2 > state.expected
     const known = memory.suspects.get(routeId), quiet = !odd && !missing && !few && !longest && !veryLate && !put
     if (!odd && !known) continue
     const suspect = { since: known?.since ?? now, last: odd ? now : known!.last, ...(quiet ? { calm: known?.calm ?? now } : {}) }
@@ -177,7 +178,7 @@ export function readService(network: StaticNetwork, live: ReadonlyMap<string, Li
     if (wall) trouble.wall = { name: wall.name, since: wall.since }
   }
 
-  const key = JSON.stringify([[...marked].map(([id, { silent, doubtFrom }]) => [id, silent, doubtFrom]), [...troubles.values()], [...held.values()]])
-  if (memory.last?.live !== live || memory.last.key !== key) memory.last = { live, key, service: { live: marked.size ? new Map([...live, ...marked]) : live, troubles, held } }
+  const key = JSON.stringify([settled, [...marked].map(([id, { silent, doubtFrom }]) => [id, silent, doubtFrom]), [...troubles.values()], [...held.values()]])
+  if (memory.last?.live !== live || memory.last.key !== key) memory.last = { live, key, service: { live: marked.size ? new Map([...live, ...marked]) : live, troubles, held, settled } }
   return memory.last.service
 }
