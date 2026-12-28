@@ -458,7 +458,7 @@ time[data-canceled="true"] { color: var(--muted); text-decoration: line-through;
   /* Room for the answers above the keyboard. */
   .panel[data-raised="true"] :is(.trip-end[aria-expanded="false"], .trip-ends > .icon-button) { display: none; }
   .panel[data-dragging] { transition: none; }
-  .panel-handle, .sheet-head { touch-action: none; }
+  .panel-handle, .sheet-head, .quick { touch-action: none; }
   .panel-handle { display: grid; place-items: center; width: 100%; height: 24px; }
   .panel-handle span { width: 38px; height: 4px; border-radius: 2px; background: #b3c1b9; }
   .panel-handle:focus-visible { outline-offset: -3px; border-radius: 18px; }
